@@ -1,0 +1,23 @@
+# 私人运行时数据（绝不提交）
+data/
+
+# 本地开发日志（含个人示例与本地路径，暂不进 Git）
+docs/devlog.md
+
+# 本地配置与密钥
+config.toml
+.env
+*.local.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.log
