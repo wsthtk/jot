@@ -13,6 +13,8 @@ TOAST_ERR_MS := 2800
 RUN_TIMEOUT_MS := 5000
 SPINNER_DELAY_MS := 120          ; 快于 120ms（如本地规则 / #记）时不闪烁动画
 SPINNER_STEP_MS := 180           ; 动画帧间隔
+EDIT_MIN_ROWS := 4
+EDIT_MAX_ROWS := 8
 DEFAULT_HINT := "Enter 保存  ·  Shift+Enter 换行  ·  Tab 提醒"
 COLOR_BORDER_DEFAULT := 0x00413732 ; #323741 (BGR)
 COLOR_BORDER_BUSY := 0x00FD8B38    ; #388BFD (BGR)
@@ -41,17 +43,34 @@ jotGui.MarginX := 22
 jotGui.MarginY := 18
 jotGui.SetFont("s12 cECEFF4", "Microsoft YaHei UI")
 
-inputEdit := jotGui.Add("Edit", "w500 r4 +Multi +WantReturn -E0x200 Background181A1F cECEFF4")
+inputEdit := jotGui.Add("Edit", "w500 r" EDIT_MIN_ROWS " +Multi +WantReturn -VScroll -E0x200 Background181A1F cECEFF4")
 SendMessage(0x00D3, 0x3, (2 << 16) | 2, inputEdit.Hwnd) ; EM_SETMARGINS: 左右各 2px 呼吸感
 try DllCall("uxtheme\SetWindowTheme", "Ptr", inputEdit.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
+inputEdit.OnEvent("Change", (*) => UpdateEditorLayout())
+
+inputEdit.GetPos(&editX, &editY, &editW, &editBaseH)
 
 divider := jotGui.Add("Text", "xm y+14 w500 h1 Background282C34")
 jotGui.SetFont("s9 c636B78", "Microsoft YaHei UI")
 brandText := jotGui.Add("Text", "xm y+10 w28 c636B78", "jot")
-jotGui.Add("Text", "x+2 yp w10 Center c3E4451", "·")
+dotSep := jotGui.Add("Text", "x+2 yp w10 Center c3E4451", "·")
 reviewLink := jotGui.Add("Text", "x+2 yp w40 c8B949E", "回顾")
 reviewLink.OnEvent("Click", (*) => !isSubmitting && OpenViewer())
 hintText := jotGui.Add("Text", "x+0 yp w416 Right c636B78", DEFAULT_HINT)
+
+scrollThumbX := editX + editW + 8
+scrollThumb := jotGui.Add("Text", "x" scrollThumbX " y" editY " w3 h24 Hidden Background4B5362")
+
+divider.GetPos(&divX, &divBaseY)
+brandText.GetPos(&brandX, &footBaseY)
+dotSep.GetPos(&dotX)
+reviewLink.GetPos(&reviewX)
+hintText.GetPos(&hintX)
+editLineH := MeasureEditLineHeight(inputEdit.Hwnd)
+currentEditRows := EDIT_MIN_ROWS
+lastThumbY := -1
+lastThumbH := -1
+lastFirstVis := -1
 
 ApplyWin11Chrome(jotGui.Hwnd, COLOR_BORDER_DEFAULT)
 jotGui.OnEvent("Escape", (*) => !isSubmitting && HideJot())
@@ -68,8 +87,10 @@ Hotkey("$Down", (*) => HandleVerticalArrow("down"))
 Hotkey("$Tab", (*) => HandleTabKey())
 HotIf()
 
-; 监听窗口失焦（WM_ACTIVATE = 0x0006, WA_INACTIVE = 0）
+; 监听窗口失焦（WM_ACTIVATE = 0x0006）、滚轮（WM_MOUSEWHEEL = 0x020A）与按键抬起（WM_KEYUP = 0x0101）
 OnMessage(0x0006, OnGuiActivate)
+OnMessage(0x020A, OnEditWheel)
+OnMessage(0x0101, OnEditKeyUp)
 
 ; --- 极简无焦点 Toast（圆角深色胶囊）---
 toastGui := Gui("+AlwaysOnTop +ToolWindow -Caption +E0x08000000", "jot-toast")
@@ -173,6 +194,7 @@ IsImeComposing(hwnd) {
 ShowJot() {
     global jotGui, inputEdit, isShown
     HideViewer()
+    UpdateEditorLayout(false)
     ; 按主屏幕工作区真实物理像素居中偏上弹出（兼容 125%-200% DPI）
     MonitorGetWorkArea(MonitorGetPrimary(), &wl, &wt, &wr, &wb)
     jotGui.Show("Hide AutoSize")
@@ -186,6 +208,8 @@ ShowJot() {
     ; 将光标放到末尾，避免误覆盖保留的草稿
     len := StrLen(inputEdit.Value)
     SendMessage(0x00B1, len, len, inputEdit.Hwnd) ; EM_SETSEL
+    SendMessage(0x00B7, 0, 0, inputEdit.Hwnd)     ; EM_SCROLLCARET
+    UpdateScrollThumb()
 }
 
 HideJot() {
@@ -198,6 +222,111 @@ OnGuiActivate(wParam, lParam, msg, hwnd) {
     global jotGui, isShown, isSubmitting
     if (hwnd = jotGui.Hwnd && (wParam & 0xFFFF) = 0 && isShown && !isSubmitting) {
         HideJot()
+    }
+}
+
+OnEditWheel(wParam, lParam, msg, hwnd) {
+    global inputEdit
+    static wheelAcc := 0
+    if (hwnd != inputEdit.Hwnd)
+        return
+    delta := (wParam >> 16) & 0xFFFF
+    if (delta >= 0x8000)
+        delta -= 0x10000
+    wheelAcc += delta
+    if (Abs(wheelAcc) >= 120) {
+        steps := Integer(wheelAcc / 120)
+        wheelAcc -= steps * 120
+        SendMessage(0x00B6, 0, -steps, hwnd) ; EM_LINESCROLL：向上为负、向下为正
+        UpdateScrollThumb()
+    }
+    return 0
+}
+
+OnEditKeyUp(wParam, lParam, msg, hwnd) {
+    global inputEdit
+    if (hwnd = inputEdit.Hwnd)
+        UpdateScrollThumb()
+}
+
+MeasureEditLineHeight(hwnd) {
+    hdc := DllCall("GetDC", "Ptr", hwnd, "Ptr")
+    if !hdc
+        return 20
+    hFont := SendMessage(0x0031, 0, 0, hwnd) ; WM_GETFONT
+    oldFont := hFont ? DllCall("SelectObject", "Ptr", hdc, "Ptr", hFont, "Ptr") : 0
+    tm := Buffer(60, 0) ; TEXTMETRICW
+    ok := DllCall("GetTextMetricsW", "Ptr", hdc, "Ptr", tm)
+    if (oldFont)
+        DllCall("SelectObject", "Ptr", hdc, "Ptr", oldFont, "Ptr")
+    DllCall("ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
+    if !ok
+        return 20
+    pxH := NumGet(tm, 0, "Int") + NumGet(tm, 16, "Int") ; tmHeight + tmExternalLeading
+    return Max(14, Round(pxH * 96 / A_ScreenDPI))
+}
+
+UpdateEditorLayout(autoSizeIfVisible := true) {
+    global jotGui, inputEdit, divider, brandText, dotSep, reviewLink, hintText
+    global EDIT_MIN_ROWS, EDIT_MAX_ROWS, isShown
+    global editX, editY, editW, editBaseH, divX, divBaseY, brandX, dotX, reviewX, hintX, footBaseY
+    global editLineH, currentEditRows
+
+    hwnd := inputEdit.Hwnd
+    lineCount := SendMessage(0x00BA, 0, 0, hwnd) ; EM_GETLINECOUNT
+    targetRows := Min(EDIT_MAX_ROWS, Max(EDIT_MIN_ROWS, lineCount))
+
+    if (targetRows != currentEditRows) {
+        currentEditRows := targetRows
+        deltaH := (targetRows - EDIT_MIN_ROWS) * editLineH
+        inputEdit.Move(editX, editY, editW, editBaseH + deltaH)
+        divider.Move(divX, divBaseY + deltaH)
+        brandText.Move(brandX, footBaseY + deltaH)
+        dotSep.Move(dotX, footBaseY + deltaH)
+        reviewLink.Move(reviewX, footBaseY + deltaH)
+        hintText.Move(hintX, footBaseY + deltaH)
+        if (lineCount <= targetRows)
+            SendMessage(0x00B6, 0, -9999, hwnd) ; 展开后滚回顶部，避免顶部留空行
+        else
+            SendMessage(0x00B7, 0, 0, hwnd)     ; EM_SCROLLCARET
+        if (autoSizeIfVisible && isShown)
+            jotGui.Show("AutoSize NoActivate")
+    }
+    UpdateScrollThumb(lineCount)
+}
+
+UpdateScrollThumb(lineCount := -1) {
+    global inputEdit, scrollThumb, EDIT_MIN_ROWS, EDIT_MAX_ROWS
+    global editY, editBaseH, editLineH, currentEditRows, scrollThumbX
+    global lastThumbY, lastThumbH, lastFirstVis
+
+    hwnd := inputEdit.Hwnd
+    if (lineCount < 0)
+        lineCount := SendMessage(0x00BA, 0, 0, hwnd) ; EM_GETLINECOUNT
+
+    if (lineCount <= EDIT_MAX_ROWS) {
+        if (scrollThumb.Visible)
+            scrollThumb.Visible := false
+        lastThumbY := -1
+        lastThumbH := -1
+        lastFirstVis := -1
+        return
+    }
+
+    firstVis := SendMessage(0x00CE, 0, 0, hwnd) ; EM_GETFIRSTVISIBLELINE
+    trackH := editBaseH + (currentEditRows - EDIT_MIN_ROWS) * editLineH - 4
+    trackY := editY + 2
+    thumbH := Max(20, Round(trackH * EDIT_MAX_ROWS / lineCount))
+    maxFirst := Max(1, lineCount - EDIT_MAX_ROWS)
+    ratio := Min(1.0, Max(0.0, firstVis / maxFirst))
+    thumbY := trackY + Round((trackH - thumbH) * ratio)
+
+    if (thumbY != lastThumbY || thumbH != lastThumbH || firstVis != lastFirstVis || !scrollThumb.Visible) {
+        lastThumbY := thumbY
+        lastThumbH := thumbH
+        lastFirstVis := firstVis
+        scrollThumb.Move(scrollThumbX, thumbY, 3, thumbH)
+        scrollThumb.Visible := true
     }
 }
 

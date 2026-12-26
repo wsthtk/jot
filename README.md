@@ -1,65 +1,121 @@
 # jot
 
-随手记一下——面向个人日常的零废话碎片捕获与路由工具（Windows 桌面端先行，后续按需扩展 Android）。
+Windows 桌面端极简碎片记录工具：按下 `Alt+Space`，2 秒盲打记下来，自动分流为**提醒 / 待办 / 日记**，全程本地 Markdown 落盘、不打断、不丢稿。
 
-> 状态：`v0.0.2` 本地可用（`jot.ahk` 捕获 + `router/` 可选 DeepSeek Flash 分类与短标题 + `viewer.ahk` 提醒/日记回顾与 `Ctrl+Z` 撤销）。
+- **快**：全局热键唤出，回车即存，带中文输入法组字保护。
+- **稳**：先写本地 `data/inbox.md` 保底，再做分类；断网、超时或报错都自动回退本地规则，绝不丢字。
+- **安心**：纯文本本地存储，可完全离线运行；即便开启 AI 分类，带 `#记` 的内容也绝不发出本机。
 
-## 设计原则
+---
 
-- **产品优先，不为了 AI/SLM 而 AI**：先跑通“2 秒记下来、不打断、不丢”，解析层可随时切换规则 / 本地 0.6B / 云端 API。
-- **三层解耦**：`Source → Router → Sink` 协议解耦，后续换入口或出口不动核心。
-- **零废话**：砍掉多轮反问状态机与说教提醒；只给极短回执（`✓ SP` / `✓ 灵感` / `✓ 待定`），每日主动通知 ≤ 3 次。
-- **隐私本地优先**：私人数据落 `data/` 且不进 Git；未来若接云端模型，不喂任何个人情绪字段。
+## 快速开始
 
-## 目标架构
+### 1. 环境要求
 
-```text
-[Source 入口]  ──统一输入/协议──▶  [Router 解析]  ──Action JSON──▶  [Sink 落地与提醒]
-```
+- Windows 10 / 11
+- [AutoHotkey v2](https://www.autohotkey.com/)
+- Python 3.11+（纯标准库，**无需 `pip install` 任何依赖**）
 
-| 层级 | v1（电脑端先行） | v2（按需扩展） |
+### 2. 启动
+
+直接双击 `jot.ahk` 即可运行（右下角出现就绪提示，系统托盘驻留）。
+
+- 想开机自启：按 `Win+R` 输入 `shell:startup`，把 `jot.ahk` 的快捷方式放进去即可。
+
+### 3. （可选）开启智能分类
+
+默认使用**离线本地规则**（`rules`），不配置也能直接用。
+
+如果你想用 DeepSeek Flash 做更准的语义分类与短标题提炼：
+
+1. 把 `config.example.toml` 复制一份，命名为 `config.toml`。
+2. 在 `config.toml` 中修改 `backend = "llm"`，并填入你的 `api_key`（也可留空并设置环境变量 `DEEPSEEK_API_KEY`）。
+3. 无需重启 `jot.ahk`，下一条记录立即生效。
+
+> `config.toml` 与 `data/` 已在 `.gitignore` 中忽略，不会被提交到 Git。
+
+---
+
+## 日常操作速查
+
+### 捕获窗口（`Alt+Space`）
+
+| 操作 | 效果 |
+|---|---|
+| `Alt+Space` | 唤出 / 隐藏小窗（隐藏时保留草稿） |
+| `Enter` | 保存并自动分流（中文输入法组字中按回车仅上屏，不误提交） |
+| `Shift+Enter` | 换行 |
+| `↑` / `↓` | 首行按 `↑` 跳开头，末行按 `↓` 跳末尾（兼容自动换行与候选框） |
+| `Esc` 或点击窗口外 | 隐藏小窗并保留草稿 |
+| `Tab` 或点底栏 `回顾` | 切换到回顾小窗 |
+| 鼠标滚轮 | 文本超过 8 行时上下滚动（自动长高 4→8 行，超 8 行右侧出现 3px 进度条） |
+
+保存后会原位闪出极短回执：
+
+- `✓ 提醒 12-31`：带日期/时段的待办或短时提醒，已进入「提醒」清单。
+- `✓ 待办`：无紧迫时间但以后要办的事，已挂入「提醒」清单防沉底。
+- `✓ 已记`：纯感想、日记或流水，只安静留在 `data/inbox.md`。
+
+### 回顾窗口（`Alt+Space` 后按 `Tab`）
+
+| 操作 | 效果 |
+|---|---|
+| `Tab` | 循环切换：`输入 → 提醒 → 日记 → 输入` |
+| `←` / `→` | 在「提醒」和「日记」之间直切 |
+| `↑` / `↓` | 在「提醒」列表中选择条目 |
+| `Enter` / `Space` / 双击 | 勾选完成（写回 `- [x]`） |
+| `Ctrl+Z` | 连续撤销刚才的勾选 |
+| 点右上角 `↓ 最新在前` | 在「日记」页切换天内正序 / 倒序 |
+| 点右下角 `打开源文件` | 直接打开对应的 `actions.md` 或 `inbox.md` |
+| `Alt+Space` / `Esc` / 失焦 | 隐藏回顾窗口 |
+
+*(注：「日记」页会自动隐藏已归入 `actions.md` 的提醒与待办，避免重复显示。)*
+
+### 托盘菜单
+
+右键系统托盘中的 `jot` 图标：`记录 (&J)` / `打开 inbox.md (&O)` / `退出 (&X)`。
+
+---
+
+## 手动标签（覆盖自动分流）
+
+在开头加前缀标签，可以强制指定分类，**优先级高于 AI 与本地规则**：
+
+| 前缀（任选其一） | 效果 |
+|---|---|
+| `#提醒` / `/提醒` | 强制归入提醒（若正文含日期会自动提取 `due`） |
+| `#待办` / `/待办` / `#todo` | 强制归入待办 |
+| `#记` / `/记` / `#碎念` | 强制作为纯日记——**本地直通，绝不调用云端接口** |
+
+---
+
+## 数据与隐私
+
+所有数据均为纯文本 UTF-8 文件，都在本机 `data/` 目录下：
+
+| 文件 | 用途 | 隐私说明 |
 |---|---|---|
-| **Source 入口** | `AutoHotkey v2` 全局热键小窗（`jot.ahk`） | Android `HTTP Shortcuts`（或 `Markor + Syncthing`）；远期可选智能手表 |
-| **接入协议** | CLI 传参调 `handler.py`，原始文本追加 `data/inbox.md` | 跨设备时兼容 `POST /inbox {"text", "source", "ts"}` |
-| **Router 解析** | 硬规则预筛 + `fst-time-nlu` / `JioNLP`（本地 ~4ms 时间解析）+ 本地 **0.6B** 量化模型（如 Qwen3-0.6B）做单句意图/槽位抽取 | 按实测准确率决定保留 0.6B 或切换其他后端 |
-| **输出契约** | 单轮无状态 4 类：`todo_timed` / `todo_unscheduled` / `idea` / `habit` | 保持同一 Schema |
-| **Sink 出口** | 重要时间点直写 **`Super Productivity`**（官方 Local MCP `127.0.0.1:3876/mcp`）；纯灵感/缺时间落 `data/inbox.md` | 可选 `ntfy` 推 Android 定时提醒（防电脑休眠丢提醒）、`ActivityWatch` 时间审计 |
+| `data/inbox.md` | 全量原始记录（按时间追加） | 唯一原文底稿，不进 Git |
+| `data/actions.md` | 提醒与待办清单（Markdown 复选框） | 可用任意编辑器查看或修改，不进 Git |
+| `data/router.log` | 分类诊断日志 | 只记后端、耗时、分类与简短原因，**不记正文与密钥** |
 
-## 规划文件结构
+---
 
-```text
-jot/
-├── README.md            # 本文件：定位、架构契约与路线图
-├── config.example.toml  # 配置模板（热键、SP MCP 地址、模型开关）
-├── .gitignore           # 忽略 data/、config.toml 与本地密钥
-├── data/                # 运行时私人数据（不进 Git）
-│   └── inbox.md         # 唯一原始落点（YYYY-MM-DD HH:MM | source | 文本）
-├── jot.ahk              # [Source · v1] AutoHotkey v2 全局热键小窗 → 调 handler.py
-├── handler.py           # [统一入口] 接收文本（v1 CLI；v2 兼容 POST /inbox）
-├── router/              # [Router · 解析层，按需创建]
-│   ├── rules.py         # 硬规则预筛（固定周期 / 直通命令）
-│   └── parser.py        # fst-time-nlu / JioNLP 抓时间 + 本地 0.6B 分类 → Action JSON
-├── sinks/               # [Sink · 出口层，按需插拔]
-│   ├── markdown.py      # [v1] 静默落盘（灵感 / 待定）
-│   ├── super_prod.py    # [v1/v2] 写 Super Productivity（Local MCP / REST）
-│   └── ntfy.py          # [v2] 推定时提醒到 Android
-└── tests/
-    └── samples.md       # 真实口语真题集（含“大概/等会/顺便”）
-```
+## 常见问题
 
-> **反过度工程化**：真开工第一天只建 `jot.ahk`、`handler.py`、`data/inbox.md` 三个文件；`router/`、`sinks/`、`tests/` 等接解析器与 `Super Productivity` 时再拆。
+- **`Alt+Space` 和其他软件冲突了怎么办？**
+  启动时会弹出明确提示。用记事本打开 `jot.ahk`，把顶部第 5 行的 `HOTKEY_SPEC := "!Space"` 改为其他组合键（例如 `^!Space` 即 `Ctrl+Alt+Space`）后重新双击运行即可。
+- **提示找不到 `python.exe` 怎么办？**
+  把 `jot.ahk` 顶部第 8 行的 `PYTHON_EXE := "python.exe"` 改为你本机 Python 的完整路径（如 `"C:\Python312\python.exe"`）。
+- **怎么确认当前走的是 AI 还是本地规则？**
+  打开 `data/router.log` 看每行第 2 列：`llm` 为模型分类、`rules` 为本地规则、`tag` 为手动标签直通、`fallback->rules` 表示接口异常已自动兜底。
 
-## 复用生态（不重复造轮子）
+---
 
-- **Windows 热键小窗**：`AutoHotkey v2`（开源、纯文本、零账号依赖）
-- **既有时间点 Sink**：`Super Productivity`（官方 Local MCP：`Settings → Misc → Enable assistant access`，默认 `http://127.0.0.1:3876/mcp`；支持 Short Syntax `#tag` `+project` `25m` `@tomorrow`）
-- **中文时间解析（免 LLM）**：`OPPO-Mente-Lab/fst-time-nlu`、`dongrixinyu/JioNLP`、`shinyke/Time-NLP`
-- **跨端提醒 / 同步**：`ntfy` (`ntfy.sh`)、`Markor` + `Syncthing`、`HTTP Shortcuts`
-- **参考项目**：`Notryag/dayboard`、`ActivityWatch`（v2 时间审计，只采窗口标题与空闲，绝不截屏）
+## 后续计划
 
-## 开工顺序
+- 临近/到期提醒的主动轻量通知
+- 将模型分类改为“抽取客观时间事实 + 代码映射”，减少 prompt 调参
+- 按需扩展 Android 捕获与跨端提醒
 
-1. **前置验真**：零代码试用 7 天（系统便笺/原生语音），顺手攒 ~10 条真实口语碎念（带“大概/等会/顺便”）。
-2. **v1 最小闭环**：`jot.ahk` → `handler.py` → `data/inbox.md`，先验盲打手感。
-3. **v1.5 接入解析与出口**：接 `fst-time-nlu / JioNLP` + 独立拉取的本地 0.6B（`Ollama` / `llama.cpp`）+ `Super Productivity` MCP。
-4. **v2 移动端（按需）**：Android 接 `HTTP Shortcuts` / `Markor + Syncthing` + `ntfy`；手表暂缓（未购买）。
+> 想了解设计理念、`Source → Router → Sink` 三层架构与生态备选清单？见 [docs/architecture.md](docs/architecture.md)。
