@@ -6,7 +6,8 @@ InitViewerGui() {
     global viewerGui, viewerTabDiary, viewerTabActions, viewerSortBtn
     global viewerBody, viewerList, viewerStatus, viewerOpenBtn, viewerBgBrush
     global VIEWER_WIDTH, VIEWER_LINES, ACTIONS_FILE
-    global viewerTab, viewerNewestFirst, viewerShown, viewerActionRows, viewerUndoStack
+    global viewerTab, viewerNewestFirst, viewerShown, viewerActionRows, viewerUndoStack, viewerLastSelectedRow
+    global viewerDetailGui, viewerDetailShown, viewerDiaryPageIdx, viewerDiaryTotalDays
 
     if IsSet(viewerGui) && IsObject(viewerGui)
         return
@@ -19,6 +20,11 @@ InitViewerGui() {
     viewerShown := false
     viewerActionRows := []
     viewerUndoStack := []
+    viewerLastSelectedRow := 0
+    viewerDetailGui := ""
+    viewerDetailShown := false
+    viewerDiaryPageIdx := 1
+    viewerDiaryTotalDays := 0
     viewerBgBrush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x001F1A18, "Ptr") ; #181A1F (BGR)
 
     viewerGui := Gui("+AlwaysOnTop +ToolWindow -Caption", "jot-review")
@@ -52,7 +58,8 @@ InitViewerGui() {
         "xm y+12 w" VIEWER_WIDTH " r" VIEWER_LINES " -E0x200 Background181A1F cD8DEE9"
     )
     try DllCall("uxtheme\SetWindowTheme", "Ptr", viewerList.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
-    viewerList.OnEvent("DoubleClick", (*) => ToggleCheckSelectedAction())
+    viewerList.OnEvent("Change", OnViewerListChange)
+    viewerList.OnEvent("DoubleClick", OnViewerListDoubleClick)
 
     ; 日记页：重叠放置的原生只读多行 Edit（支持滚轮、自动换行、选字复制）
     viewerBody := viewerGui.Add(
@@ -65,12 +72,12 @@ InitViewerGui() {
     ; 底部栏：状态/计数 + 操作提示
     viewerGui.Add("Text", "xm y+12 w" VIEWER_WIDTH " h1 Background282C34")
     viewerGui.SetFont("s9 c636B78", "Microsoft YaHei UI")
-    viewerStatus := viewerGui.Add("Text", "xm y+10 w250 c636B78", "")
-    viewerOpenBtn := viewerGui.Add("Text", "x+0 yp w" (VIEWER_WIDTH - 250) " Right c8B949E", "打开源文件  ·  Tab 切页  ·  ←/→")
+    viewerStatus := viewerGui.Add("Text", "xm y+10 w326 c636B78", "")
+    viewerOpenBtn := viewerGui.Add("Text", "x+0 yp w" (VIEWER_WIDTH - 326) " Right c8B949E", "打开源文件  ·  Tab 切页  ·  ←/→")
     viewerOpenBtn.OnEvent("Click", (*) => OpenViewerSource())
 
     ApplyWin11Chrome(viewerGui.Hwnd, COLOR_BORDER_DEFAULT)
-    viewerGui.OnEvent("Escape", (*) => HideViewer())
+    viewerGui.OnEvent("Escape", (*) => HandleViewerEscape())
     viewerGui.OnEvent("Close", (*) => HideViewer())
 
     ; 仅在回顾窗口激活时绑定快捷键
@@ -79,10 +86,17 @@ InitViewerGui() {
     Hotkey("$Left", (*) => SwitchViewerTab("actions"))
     Hotkey("$Right", (*) => SwitchViewerTab("diary"))
     HotIf (*) => WinActive("ahk_id " viewerGui.Hwnd) && viewerTab = "actions"
+    Hotkey("$Up", (*) => MoveActionSelection(-1))
+    Hotkey("$Down", (*) => MoveActionSelection(1))
+    Hotkey("$Home", (*) => JumpActionSelectionEdge(true))
+    Hotkey("$End", (*) => JumpActionSelectionEdge(false))
     Hotkey("$Enter", (*) => ToggleCheckSelectedAction())
     Hotkey("$NumpadEnter", (*) => ToggleCheckSelectedAction())
-    Hotkey("$Space", (*) => ToggleCheckSelectedAction())
+    Hotkey("$Space", (*) => ToggleActionDetail())
     Hotkey("$^z", (*) => UndoCheckAction())
+    HotIf (*) => WinActive("ahk_id " viewerGui.Hwnd) && viewerTab = "diary"
+    Hotkey("$PgDn", (*) => StepDiaryPage(1))
+    Hotkey("$PgUp", (*) => StepDiaryPage(-1))
     HotIf()
 
     ; 深色背景画刷：同时覆盖只读 Edit (WM_CTLCOLORSTATIC) 与 ListBox (WM_CTLCOLORLISTBOX)
@@ -117,9 +131,10 @@ OnViewerActivate(wParam, lParam, msg, hwnd) {
 }
 
 OpenViewer(tab := "actions") {
-    global viewerGui, viewerTab, viewerShown
+    global viewerGui, viewerTab, viewerShown, viewerDiaryPageIdx
     InitViewerGui()
     viewerTab := tab
+    viewerDiaryPageIdx := 1
     HideJot()
     RefreshViewer()
 
@@ -130,7 +145,7 @@ OpenViewer(tab := "actions") {
     y := wt + Max(Round(24 * A_ScreenDPI / 96), (wb - wt - gh) // 3)
     viewerShown := true
     viewerGui.Show("x" x " y" y)
-    WinActivate("ahk_id " viewerGui.Hwnd)
+    ForceActivateWindow(viewerGui.Hwnd)
     FocusActiveViewerControl()
 }
 
@@ -148,10 +163,108 @@ FocusActiveViewerControl() {
     }
 }
 
+HandleViewerEscape() {
+    global viewerDetailShown
+    if IsSet(viewerDetailShown) && viewerDetailShown {
+        HideActionDetail()
+        return
+    }
+    HideViewer()
+}
+
+GetWindowRectPx(hwnd, &x, &y, &w, &h) {
+    rc := Buffer(16, 0)
+    DllCall("user32\GetWindowRect", "Ptr", hwnd, "Ptr", rc)
+    x := NumGet(rc, 0, "Int")
+    y := NumGet(rc, 4, "Int")
+    w := NumGet(rc, 8, "Int") - x
+    h := NumGet(rc, 12, "Int") - y
+}
+
+HideActionDetail() {
+    global viewerDetailGui, viewerDetailShown
+    viewerDetailShown := false
+    if IsSet(viewerDetailGui) && IsObject(viewerDetailGui) {
+        viewerDetailGui.Destroy()
+        viewerDetailGui := ""
+    }
+}
+
+ShowActionDetail(item) {
+    global viewerGui, viewerDetailGui, viewerDetailShown
+    if !(IsSet(viewerGui) && IsObject(viewerGui)) || !IsObject(item)
+        return
+    HideActionDetail()
+
+    rawText := StrReplace(item.rawBody, "\n", "`n")
+    cardW := 468
+    g := Gui("+AlwaysOnTop +ToolWindow -Caption +E0x08000000 +Owner" viewerGui.Hwnd, "jot-detail")
+    g.BackColor := "21252B"
+    g.MarginX := 18
+    g.MarginY := 14
+
+    g.SetFont("s9 c8B949E", "Microsoft YaHei UI")
+    metaLabel := "原文  ·  " item.ts
+    metaCtrl := g.Add("Text", "xm ym w" (cardW - 110) " c8B949E", metaLabel)
+    closeHint := g.Add("Text", "x+0 yp w110 Right c636B78", "Space / Esc 关闭")
+    div := g.Add("Text", "xm y+8 w" cardW " h1 Background343A46")
+
+    g.SetFont("s10 cECEFF4", "Microsoft YaHei UI")
+    bodyCtrl := g.Add("Text", "xm y+10 w" cardW " cECEFF4", rawText)
+
+    metaCtrl.OnEvent("Click", (*) => HideActionDetail())
+    closeHint.OnEvent("Click", (*) => HideActionDetail())
+    div.OnEvent("Click", (*) => HideActionDetail())
+    bodyCtrl.OnEvent("Click", (*) => HideActionDetail())
+    g.OnEvent("Close", (*) => HideActionDetail())
+
+    ApplyWin11Chrome(g.Hwnd, 0x0051443E) ; #3E4451 (BGR)
+    viewerDetailGui := g
+    viewerDetailGui.Show("Hide AutoSize")
+    GetWindowRectPx(viewerGui.Hwnd, &vx, &vy, &vw, &vh)
+    GetWindowSizePx(viewerDetailGui.Hwnd, &dw, &dh)
+    dx := vx + (vw - dw) // 2
+    dy := vy + vh - dh - Round(48 * A_ScreenDPI / 96)
+    minY := vy + Round(48 * A_ScreenDPI / 96)
+    if (dy < minY)
+        dy := vy + Max(0, (vh - dh) // 2)
+    viewerDetailShown := true
+    viewerDetailGui.Show("NoActivate x" dx " y" dy)
+}
+
+ToggleActionDetail() {
+    global viewerList, viewerActionRows, viewerDetailShown
+    if IsSet(viewerDetailShown) && viewerDetailShown {
+        HideActionDetail()
+        return
+    }
+    if !(IsSet(viewerList) && IsObject(viewerList))
+        return
+    idx := viewerList.Value
+    if (!idx || idx > viewerActionRows.Length || !IsObject(viewerActionRows[idx]))
+        return
+    ShowActionDetail(viewerActionRows[idx])
+}
+
+UpdateActionDetailIfShown() {
+    global viewerList, viewerActionRows, viewerDetailShown
+    if !(IsSet(viewerDetailShown) && viewerDetailShown)
+        return
+    if !(IsSet(viewerList) && IsObject(viewerList))
+        return
+    idx := viewerList.Value
+    if (!idx || idx > viewerActionRows.Length || !IsObject(viewerActionRows[idx])) {
+        HideActionDetail()
+        return
+    }
+    ShowActionDetail(viewerActionRows[idx])
+}
+
 HideViewer() {
     global viewerGui, viewerShown
     if !(IsSet(viewerGui) && IsObject(viewerGui))
         return
+    HideActionDetail()
     SetTimer(ResetViewerStatus, 0)
     viewerShown := false
     viewerGui.Hide()
@@ -173,6 +286,7 @@ CycleViewerTab() {
 
 SwitchViewerTab(tab) {
     global viewerTab
+    HideActionDetail()
     SetTimer(ResetViewerStatus, 0)
     viewerTab := tab
     RefreshViewer()
@@ -211,23 +325,54 @@ ShowTransientStatus(msg) {
     SetTimer(ResetViewerStatus, -2400)
 }
 
+FormatDiaryStatus(data) {
+    if (data.count <= 0)
+        return "暂无日记"
+    if (data.days <= 1)
+        return data.count " 条  ·  共 1 天"
+    hint := ""
+    if (data.pageIdx <= 1)
+        hint := "PgDn 更早"
+    else if (data.pageIdx >= data.days)
+        hint := "PgUp 更新"
+    else
+        hint := "PgUp 更新 / PgDn 更早"
+    return data.count " 条  ·  第 " data.pageIdx "/" data.days " 天  ·  " hint
+}
+
+StepDiaryPage(delta) {
+    global viewerDiaryPageIdx, viewerDiaryTotalDays, viewerBody
+    if (viewerDiaryTotalDays <= 1)
+        return
+    nextIdx := Max(1, Min(viewerDiaryTotalDays, viewerDiaryPageIdx + delta))
+    if (nextIdx = viewerDiaryPageIdx)
+        return
+    viewerDiaryPageIdx := nextIdx
+    RefreshViewer()
+    if IsSet(viewerBody) && IsObject(viewerBody) {
+        SendMessage(0x00B1, 0, 0, viewerBody.Hwnd)
+        SendMessage(0x00B7, 0, 0, viewerBody.Hwnd)
+    }
+}
+
 ResetViewerStatus() {
-    global viewerTab, viewerStatus, viewerActionRows, INBOX_FILE, ACTIONS_FILE
+    global viewerTab, viewerStatus, viewerActionRows, viewerDiaryPageIdx, INBOX_FILE, ACTIONS_FILE
     if !(IsSet(viewerStatus) && IsObject(viewerStatus))
         return
     viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
     if (viewerTab = "actions") {
         cnt := CountOpenActions(ACTIONS_FILE)
-        viewerStatus.Value := cnt > 0 ? ("待处理 " cnt " 条  ·  Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
+        viewerStatus.Value := cnt > 0 ? ("待处理 " cnt " 条  ·  Space 原文 / Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
     } else {
-        data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, true)
-        viewerStatus.Value := data.count > 0 ? ("共 " data.count " 条  ·  " data.days " 天") : "暂无日记"
+        data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, true, viewerDiaryPageIdx)
+        viewerStatus.Value := FormatDiaryStatus(data)
     }
 }
 
 RefreshViewer(preferredRow := 0) {
     global viewerTab, viewerNewestFirst, viewerTabDiary, viewerTabActions
-    global viewerSortBtn, viewerBody, viewerList, viewerStatus, viewerActionRows
+    global viewerSortBtn, viewerBody, viewerList, viewerStatus, viewerActionRows, viewerLastSelectedRow
+    global viewerDiaryPageIdx, viewerDiaryTotalDays
     global INBOX_FILE, ACTIONS_FILE
 
     openActionCount := CountOpenActions(ACTIONS_FILE)
@@ -240,10 +385,12 @@ RefreshViewer(preferredRow := 0) {
         viewerSortBtn.Value := viewerNewestFirst ? "↓ 最新在前" : "↑ 天内正序"
         viewerList.Visible := false
         viewerBody.Visible := true
-        data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, viewerNewestFirst)
+        data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, viewerNewestFirst, viewerDiaryPageIdx)
+        viewerDiaryPageIdx := data.pageIdx
+        viewerDiaryTotalDays := data.days
         viewerBody.Value := data.text
         viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
-        viewerStatus.Value := data.count > 0 ? ("共 " data.count " 条  ·  " data.days " 天") : "暂无日记"
+        viewerStatus.Value := FormatDiaryStatus(data)
     } else {
         viewerTabDiary.SetFont("s9 c636B78", "Microsoft YaHei UI")
         viewerTabActions.SetFont("s9 cECEFF4", "Microsoft YaHei UI")
@@ -253,14 +400,17 @@ RefreshViewer(preferredRow := 0) {
         data := BuildActionRows(ACTIONS_FILE)
         viewerActionRows := data.meta
         viewerList.Delete()
+        viewerLastSelectedRow := 0
         if (data.display.Length > 0) {
             viewerList.Add(data.display)
             targetIdx := PickSelectableRow(viewerActionRows, preferredRow)
-            if (targetIdx > 0)
+            if (targetIdx > 0) {
                 viewerList.Choose(targetIdx)
+                viewerLastSelectedRow := targetIdx
+            }
         }
         viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
-        viewerStatus.Value := data.count > 0 ? ("待处理 " data.count " 条  ·  Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
+        viewerStatus.Value := data.count > 0 ? ("待处理 " data.count " 条  ·  Space 原文 / Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
     }
 }
 
@@ -286,6 +436,96 @@ PickSelectableRow(meta, preferred := 0) {
     return 0
 }
 
+FindAdjacentSelectableRow(meta, currentIdx, step) {
+    i := currentIdx + step
+    while (i >= 1 && i <= meta.Length) {
+        if IsObject(meta[i])
+            return i
+        i += step
+    }
+    return 0
+}
+
+MoveActionSelection(step) {
+    global viewerList, viewerActionRows, viewerLastSelectedRow
+    if !(IsSet(viewerList) && IsObject(viewerList)) || viewerActionRows.Length = 0
+        return
+    cur := viewerList.Value
+    if (cur < 1 || cur > viewerActionRows.Length || !IsObject(viewerActionRows[cur])) {
+        cur := (viewerLastSelectedRow >= 1 && viewerLastSelectedRow <= viewerActionRows.Length && IsObject(viewerActionRows[viewerLastSelectedRow]))
+            ? viewerLastSelectedRow
+            : PickSelectableRow(viewerActionRows, 1)
+        if (cur > 0) {
+            viewerList.Choose(cur)
+            viewerLastSelectedRow := cur
+        }
+        return
+    }
+    nextIdx := FindAdjacentSelectableRow(viewerActionRows, cur, step)
+    if (nextIdx > 0) {
+        viewerList.Choose(nextIdx)
+        viewerLastSelectedRow := nextIdx
+        if (step < 0 && FindAdjacentSelectableRow(viewerActionRows, nextIdx, -1) = 0)
+            SendMessage(0x0197, 0, 0, viewerList.Hwnd) ; LB_SETTOPINDEX
+        UpdateActionDetailIfShown()
+    } else if (step < 0) {
+        SendMessage(0x0197, 0, 0, viewerList.Hwnd)
+    }
+}
+
+JumpActionSelectionEdge(toFirst := true) {
+    global viewerList, viewerActionRows, viewerLastSelectedRow
+    if !(IsSet(viewerList) && IsObject(viewerList)) || viewerActionRows.Length = 0
+        return
+    target := toFirst
+        ? PickSelectableRow(viewerActionRows, 1)
+        : PickSelectableRow(viewerActionRows, viewerActionRows.Length)
+    if (target > 0) {
+        viewerList.Choose(target)
+        viewerLastSelectedRow := target
+        if (toFirst)
+            SendMessage(0x0197, 0, 0, viewerList.Hwnd)
+        UpdateActionDetailIfShown()
+    }
+}
+
+OnViewerListChange(*) {
+    global viewerList, viewerActionRows, viewerLastSelectedRow
+    if !(IsSet(viewerList) && IsObject(viewerList)) || viewerActionRows.Length = 0
+        return
+    idx := viewerList.Value
+    if (idx >= 1 && idx <= viewerActionRows.Length && IsObject(viewerActionRows[idx])) {
+        viewerLastSelectedRow := idx
+        UpdateActionDetailIfShown()
+        return
+    }
+    fallback := (viewerLastSelectedRow >= 1 && viewerLastSelectedRow <= viewerActionRows.Length && IsObject(viewerActionRows[viewerLastSelectedRow]))
+        ? viewerLastSelectedRow
+        : PickSelectableRow(viewerActionRows, idx)
+    if (fallback > 0) {
+        viewerList.Choose(fallback)
+        changed := (fallback != viewerLastSelectedRow)
+        viewerLastSelectedRow := fallback
+        if (changed)
+            UpdateActionDetailIfShown()
+    }
+}
+
+OnViewerListDoubleClick(*) {
+    global viewerList, viewerActionRows
+    pt := Buffer(8, 0)
+    DllCall("user32\GetCursorPos", "Ptr", pt)
+    DllCall("user32\ScreenToClient", "Ptr", viewerList.Hwnd, "Ptr", pt)
+    cx := NumGet(pt, 0, "Int"), cy := NumGet(pt, 4, "Int")
+    res := SendMessage(0x01A9, 0, ((cy & 0xFFFF) << 16) | (cx & 0xFFFF), viewerList.Hwnd) ; LB_ITEMFROMPOINT
+    if ((res >> 16) != 0)
+        return
+    idx := (res & 0xFFFF) + 1
+    if (idx < 1 || idx > viewerActionRows.Length || !IsObject(viewerActionRows[idx]))
+        return
+    ToggleCheckSelectedAction()
+}
+
 ToggleCheckSelectedAction() {
     global viewerList, viewerActionRows, viewerUndoStack, ACTIONS_FILE
     if !(IsSet(viewerList) && IsObject(viewerList))
@@ -294,6 +534,7 @@ ToggleCheckSelectedAction() {
     if (!idx || idx > viewerActionRows.Length || !IsObject(viewerActionRows[idx]))
         return
     item := viewerActionRows[idx]
+    HideActionDetail()
     if SetActionCheckState(ACTIONS_FILE, item.suffix, true) {
         viewerUndoStack.Push({ suffix: item.suffix, title: item.title })
         RefreshViewer(idx)
@@ -389,8 +630,8 @@ StripActionTag(text) {
     return s
 }
 
-BuildDiaryView(filePath, actionsPath := "", newestFirst := true) {
-    result := { text: "", count: 0, days: 0 }
+BuildDiaryView(filePath, actionsPath := "", newestFirst := true, pageIdx := 1) {
+    result := { text: "", count: 0, totalCount: 0, days: 0, pageIdx: 1, dateKey: "" }
     if !FileExist(filePath) {
         result.text := "还没有日记记录。`r`n按 Tab 回到输入框，随手记第一条吧。"
         return result
@@ -424,42 +665,41 @@ BuildDiaryView(filePath, actionsPath := "", newestFirst := true) {
             dayOrder.Push(dateKey)
         }
         dayMap[dateKey].Push({ hm: hm, body: body })
-        result.count += 1
+        result.totalCount += 1
     }
 
-    if (result.count = 0) {
+    if (result.totalCount = 0) {
         result.text := "暂无纯日记记录（提醒与待办请切到「提醒」页查看）。"
         return result
     }
 
     dayOrder := SortStringsDesc(dayOrder)
     result.days := dayOrder.Length
+    result.pageIdx := Max(1, Min(dayOrder.Length, pageIdx))
+    dateKey := dayOrder[result.pageIdx]
+    result.dateKey := dateKey
 
     todayStr := A_YYYY "-" A_MM "-" A_DD
     yestTs := DateAdd(A_Now, -1, "Days")
     yestStr := SubStr(yestTs, 1, 4) "-" SubStr(yestTs, 5, 2) "-" SubStr(yestTs, 7, 2)
 
-    out := ""
-    for dIdx, dateKey in dayOrder {
-        label := dateKey
-        if (dateKey = todayStr)
-            label .= "  ·  今天"
-        else if (dateKey = yestStr)
-            label .= "  ·  昨天"
-        if (dIdx > 1)
-            out .= "`r`n`r`n"
-        out .= "── " label " ──`r`n"
+    label := dateKey
+    if (dateKey = todayStr)
+        label .= "  ·  今天"
+    else if (dateKey = yestStr)
+        label .= "  ·  昨天"
+    out := "── " label " ──`r`n"
 
-        items := dayMap[dateKey]
-        if (newestFirst) {
-            loop items.Length {
-                item := items[items.Length - A_Index + 1]
-                out .= item.hm "    " item.body "`r`n"
-            }
-        } else {
-            for item in items {
-                out .= item.hm "    " item.body "`r`n"
-            }
+    items := dayMap[dateKey]
+    result.count := items.Length
+    if (newestFirst) {
+        loop items.Length {
+            item := items[items.Length - A_Index + 1]
+            out .= item.hm "    " item.body "`r`n"
+        }
+    } else {
+        for item in items {
+            out .= item.hm "    " item.body "`r`n"
         }
     }
 
@@ -573,12 +813,18 @@ BuildActionRows(filePath, refDate := "") {
                 sortKey: di.sortKey "_" ts,
                 label: di.label,
                 title: title,
+                rawBody: rawBody,
+                ts: ts,
                 suffix: suffix
             })
         } else {
+            cleanDue := Trim(due)
             pendings.Push({
                 sortKey: ts,
+                label: (cleanDue != "" && cleanDue != "-") ? cleanDue : "",
                 title: title,
+                rawBody: rawBody,
+                ts: ts,
                 suffix: suffix
             })
         }
@@ -615,7 +861,8 @@ BuildActionRows(filePath, refDate := "") {
         result.display.Push("── 待办（最新在前）──")
         result.meta.Push("")
         for item in pendings {
-            result.display.Push("○  " item.title)
+            lineText := (item.label != "") ? ("○  [" item.label "]   " item.title) : ("○  " item.title)
+            result.display.Push(lineText)
             result.meta.Push(item)
         }
     }

@@ -20,3 +20,9 @@
 - 2026-12-26: 为 `jot.ahk` 主输入框加上 `-VScroll` 隐藏常驻垂直滚动条，并新增 `OnEditWheel`（`WM_MOUSEWHEEL` → `EM_LINESCROLL`）保留超长文本鼠标滚轮滚动。
 - 2026-12-26: 升级 `jot.ahk` 主输入框为自动长高（4→8 行，底栏跟随下移）并在超过 8 行时右侧显示 3px 极细进度条（随滚轮与按键联动）。
 - 2026-12-26: 按使用者视角重写 `README.md`（快速开始、快捷键速查、手动标签、隐私与排障），并将原设计原则、三层架构与远期生态归档至 `docs/architecture.md`。
+- 2026-12-26: 保留并展示 `pending` 待办的泛时间标签（`router/llm.py` 允许 `pending` 填 `due`、`viewer.ahk` 有 `due` 时显示 `[标签]` 前缀，并补齐 `data/actions.md` 中 5 条旧待办的 `due`；无时间待办与 Toast 保持不变）。
+- 2026-12-26: 修复 `viewer.ahk`「提醒」页光标会停在分组标题/空行/页脚上的问题（`↑`/`↓`/`Home`/`End` 自动跳过非条目行，点击无效行回弹且双击无效行不误消除）。
+- 2026-12-26: 将 `viewer.ahk`「提醒」页的 `Space` 改为弹出/收起不抢焦点的深色原文预览浮层（支持 `↑`/`↓` 联动切换、`Esc` 或点击关闭；消除改为保留 `Enter` 与双击）。
+- 2026-12-26: 将 `viewer.ahk`「日记」页改为按有记录的天分页（1 天 1 页，默认最新一天，`PgDn` 看更早 / `PgUp` 看更新，跳过空天，底栏显示页码与翻页提示）。
+- 2026-12-28: 新增 `ForceActivateWindow()`（常规 `WinActivate` 未拿到前台焦点时，临时 `AttachThreadInput` 强切前台并短等 `120ms`），并在 `ShowJot()` 与 `OpenViewer()` 中复用，修复 `Alt+Space` 唤出后偶发失焦导致 `Tab` 无反应的问题。
+- 2026-12-28: 同步更新 `README.md` 回顾窗口快捷键说明（`Space` 原文预览、`Enter`/双击消除、`PgDn`/`PgUp` 按天翻日记、`Home`/`End` 跳首尾）。

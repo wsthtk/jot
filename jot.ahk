@@ -191,6 +191,40 @@ IsImeComposing(hwnd) {
     return (compLen > 0)
 }
 
+ForceActivateWindow(hwnd) {
+    if !hwnd
+        return false
+    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+        return true
+
+    ; 1. 先走常规激活
+    try WinActivate("ahk_id " hwnd)
+    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+        return true
+
+    ; 2. 兜底：临时挂载到当前前台线程后强切前台（应对 Alt+Space 前台锁竞态）
+    fgHwnd := DllCall("user32\GetForegroundWindow", "Ptr")
+    fgTid := fgHwnd ? DllCall("user32\GetWindowThreadProcessId", "Ptr", fgHwnd, "Ptr", 0, "UInt") : 0
+    myTid := DllCall("kernel32\GetCurrentThreadId", "UInt")
+    attached := false
+    if (fgTid && fgTid != myTid)
+        attached := DllCall("user32\AttachThreadInput", "UInt", myTid, "UInt", fgTid, "Int", 1, "Int") != 0
+
+    try {
+        DllCall("user32\BringWindowToTop", "Ptr", hwnd)
+        DllCall("user32\SetForegroundWindow", "Ptr", hwnd)
+    } finally {
+        if (attached)
+            DllCall("user32\AttachThreadInput", "UInt", myTid, "UInt", fgTid, "Int", 0)
+    }
+
+    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+        return true
+
+    ; 3. 短等最多 120ms，覆盖窗口激活消息延迟
+    return WinWaitActive("ahk_id " hwnd, , 0.12) != 0
+}
+
 ShowJot() {
     global jotGui, inputEdit, isShown
     HideViewer()
@@ -203,7 +237,7 @@ ShowJot() {
     y := wt + Round((wb - wt) * 0.24)
     isShown := true
     jotGui.Show("x" x " y" y)
-    WinActivate("ahk_id " jotGui.Hwnd)
+    ForceActivateWindow(jotGui.Hwnd)
     inputEdit.Focus()
     ; 将光标放到末尾，避免误覆盖保留的草稿
     len := StrLen(inputEdit.Value)

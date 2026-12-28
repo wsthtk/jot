@@ -38,14 +38,15 @@ _SYSTEM_PROMPT = """你是个人碎片记录工具 jot 的极简分流器。
 边界示例（假设当前为 2026-12-26 20:30）：
 - “今天吃完晚饭去拿药” → {"kind": "remind", "due": "2026-12-26 晚上", "title": "晚饭后拿药", "reason": "今晚明确时段"}
 - “等会儿看一下那家店评价值不值” → {"kind": "remind", "due": "2026-12-26 晚上", "title": "看店评价", "reason": "短时稍后提醒"}
-- “寒假里顺便研究一下换个键盘” → {"kind": "pending", "due": null, "title": "研究换键盘", "reason": "泛时间待办"}
+- “寒假里顺便研究一下换个键盘” → {"kind": "pending", "due": "寒假", "title": "研究换键盘", "reason": "泛时间待办"}
 
 due 字段规则：
-- 若 kind 为 "remind" 且能推断日期，填 "YYYY-MM-DD" 或 "YYYY-MM-DD 早上/上午/中午/下午/晚上"（“吃完晚饭/饭后”对应晚上；“等会儿/一会儿/待会/马上”填今天对应当前时间的时段：05-09 早上、09-12 上午、12-14 中午、14-18 下午、18-24/00-05 晚上）；
-- 无法确定日期或 kind 不是 "remind"，填 null。
+- 若 kind 为 "remind" 且能推断日期，填 "YYYY-MM-DD" 或 "YYYY-MM-DD 早上/上午/中午/下午/晚上"（“吃完晚饭/饭后”对应晚上；“等会儿/一会儿/待会/马上”填今天对应当前时间的时段：05-09 早上、09-12 上午、12-14 中午、14-18 下午、18-24/00-05 晚上）；无法确定日期填 null；
+- 若 kind 为 "pending" 且原文提到泛时间/前置节点（如“寒假”“新年”“期末考完”“买衣服前”），保留简短原文词（2~8 字，去掉“里/左右”等多余虚词，不编造具体日期）；未提任何时间填 null；
+- 若 kind 为 "note"，填 null。
 
 title 字段规则：
-- 若 kind 为 "remind" 或 "pending"，提炼一个 4~12 字的简短行动标题（去掉日期、废话和吐槽，只留核心动作，如“提交项目报告”“买纸巾”“朋友生日”“取快递”“晚饭后拿药”）；
+- 若 kind 为 "remind" 或 "pending"，提炼一个 4~12 字的简短行动标题（去掉日期/泛时间（已填入 due）、废话和吐槽，只留核心动作，如“提交项目报告”“买纸巾”“朋友生日”“取快递”“晚饭后拿药”）；
 - 若 kind 为 "note"，填 null。
 
 只输出严格 JSON，不要解释：
@@ -68,7 +69,7 @@ def _sanitize_due(raw: Any) -> str | None:
     s = str(raw).strip()
     if not s or s.lower() in ("null", "none", "-", "n/a"):
         return None
-    s = " ".join(s.split())
+    s = " ".join(s.split()).replace("|", "｜")
     return s[:24]
 
 
@@ -142,7 +143,7 @@ def parse_llm_response(payload: dict[str, Any], original_text: str) -> RouteResu
     if kind not in _VALID_KINDS:
         raise ValueError(f"invalid kind: {kind!r}")
 
-    due = _sanitize_due(parsed.get("due")) if kind == "remind" else None
+    due = _sanitize_due(parsed.get("due")) if kind in ("remind", "pending") else None
     title = _sanitize_title(parsed.get("title")) if kind in ("remind", "pending") else None
     short_reason = str(parsed.get("reason", "")).strip()[:20]
     reason = f"llm:{short_reason}" if short_reason else "llm"
