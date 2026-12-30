@@ -1,5 +1,6 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
+SetWinDelay(-1)
 
 ; ===== v1 顶部配置常量（改热键 / Python 路径只需改这里）=====
 HOTKEY_SPEC := "!Space"             ; Alt+Space（如冲突可改为 ^!Space 即 Ctrl+Alt+Space）
@@ -87,10 +88,11 @@ Hotkey("$Down", (*) => HandleVerticalArrow("down"))
 Hotkey("$Tab", (*) => HandleTabKey())
 HotIf()
 
-; 监听窗口失焦（WM_ACTIVATE = 0x0006）、滚轮（WM_MOUSEWHEEL = 0x020A）与按键抬起（WM_KEYUP = 0x0101）
+; 监听窗口失焦（WM_ACTIVATE = 0x0006）、滚轮（WM_MOUSEWHEEL = 0x020A）、按键抬起（WM_KEYUP = 0x0101）与系统菜单（WM_SYSCOMMAND = 0x0112）
 OnMessage(0x0006, OnGuiActivate)
 OnMessage(0x020A, OnEditWheel)
 OnMessage(0x0101, OnEditKeyUp)
+OnMessage(0x0112, OnSysCommand)
 
 ; --- 极简无焦点 Toast（圆角深色胶囊）---
 toastGui := Gui("+AlwaysOnTop +ToolWindow -Caption +E0x08000000", "jot-toast")
@@ -191,16 +193,22 @@ IsImeComposing(hwnd) {
     return (compLen > 0)
 }
 
-ForceActivateWindow(hwnd) {
+ForceActivateWindow(hwnd, focusHwnd := 0, logTag := "") {
     if !hwnd
         return false
-    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd) {
+        if (focusHwnd)
+            try DllCall("user32\SetFocus", "Ptr", focusHwnd)
         return true
+    }
 
     ; 1. 先走常规激活
     try WinActivate("ahk_id " hwnd)
-    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd) {
+        if (focusHwnd)
+            try DllCall("user32\SetFocus", "Ptr", focusHwnd)
         return true
+    }
 
     ; 2. 兜底：临时挂载到当前前台线程后强切前台（应对 Alt+Space 前台锁竞态）
     fgHwnd := DllCall("user32\GetForegroundWindow", "Ptr")
@@ -211,23 +219,66 @@ ForceActivateWindow(hwnd) {
         attached := DllCall("user32\AttachThreadInput", "UInt", myTid, "UInt", fgTid, "Int", 1, "Int") != 0
 
     try {
+        ; 确保置于 Z 序最前并显式请求前台 + 控件焦点
+        DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", -1, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0003) ; HWND_TOPMOST, NOSIZE|NOMOVE
         DllCall("user32\BringWindowToTop", "Ptr", hwnd)
         DllCall("user32\SetForegroundWindow", "Ptr", hwnd)
+        if (focusHwnd)
+            DllCall("user32\SetFocus", "Ptr", focusHwnd)
     } finally {
         if (attached)
             DllCall("user32\AttachThreadInput", "UInt", myTid, "UInt", fgTid, "Int", 0)
     }
 
-    if (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
-        return true
+    ok := (DllCall("user32\GetForegroundWindow", "Ptr") = hwnd)
+    if (!ok) {
+        ; 3. 再尝试一次无副作用虚拟键解锁（vkE8，不触发菜单栏）+ SetForegroundWindow
+        DllCall("user32\keybd_event", "UChar", 0xE8, "UChar", 0, "UInt", 0, "UPtr", 0)
+        DllCall("user32\keybd_event", "UChar", 0xE8, "UChar", 0, "UInt", 0x0002, "UPtr", 0)
+        DllCall("user32\SetForegroundWindow", "Ptr", hwnd)
+        if (focusHwnd)
+            try DllCall("user32\SetFocus", "Ptr", focusHwnd)
+        ok := (WinWaitActive("ahk_id " hwnd, , 0.12) != 0)
+    }
 
-    ; 3. 短等最多 120ms，覆盖窗口激活消息延迟
-    return WinWaitActive("ahk_id " hwnd, , 0.12) != 0
+    if (!ok && logTag != "") {
+        lastErr := A_LastError
+        LogFocusFailure(logTag, fgHwnd, attached, lastErr)
+    }
+    return ok
+}
+
+LogFocusFailure(tag, fgHwnd, attached, lastErr) {
+    procName := "unknown"
+    if (fgHwnd) {
+        try procName := WinGetProcessName("ahk_id " fgHwnd)
+        catch
+            procName := "unavailable"
+    }
+    logPath := A_ScriptDir "\data\focus.log"
+    line := FormatTime(, "yyyy-MM-dd HH:mm:ss") " | " tag " | fg=" procName " | attached=" (attached ? 1 : 0) " | err=" lastErr "`n"
+    try {
+        dir := A_ScriptDir "\data"
+        if !DirExist(dir)
+            DirCreate(dir)
+        FileAppend(line, logPath, "UTF-8")
+    }
+}
+
+RetryJotFocus() {
+    global jotGui, inputEdit, isShown
+    if (!isShown)
+        return
+    if (DllCall("user32\GetForegroundWindow", "Ptr") != jotGui.Hwnd) {
+        ForceActivateWindow(jotGui.Hwnd, inputEdit.Hwnd, "ShowJot_retry")
+        inputEdit.Focus()
+    }
 }
 
 ShowJot() {
     global jotGui, inputEdit, isShown
     HideViewer()
+    SetTimer(RetryJotFocus, 0)
     UpdateEditorLayout(false)
     ; 按主屏幕工作区真实物理像素居中偏上弹出（兼容 125%-200% DPI）
     MonitorGetWorkArea(MonitorGetPrimary(), &wl, &wt, &wr, &wb)
@@ -236,18 +287,21 @@ ShowJot() {
     x := wl + (wr - wl - gw) // 2
     y := wt + Round((wb - wt) * 0.24)
     isShown := true
-    jotGui.Show("x" x " y" y)
-    ForceActivateWindow(jotGui.Hwnd)
+    jotGui.Show("NoActivate x" x " y" y)
+    ok := ForceActivateWindow(jotGui.Hwnd, inputEdit.Hwnd, "ShowJot")
     inputEdit.Focus()
     ; 将光标放到末尾，避免误覆盖保留的草稿
     len := StrLen(inputEdit.Value)
     SendMessage(0x00B1, len, len, inputEdit.Hwnd) ; EM_SETSEL
     SendMessage(0x00B7, 0, 0, inputEdit.Hwnd)     ; EM_SCROLLCARET
     UpdateScrollThumb()
+    ; Alt 键抬起后再复核一次（避免 Alt+Space 释放瞬间被原窗口抢回焦点）
+    SetTimer(RetryJotFocus, ok ? -80 : -50)
 }
 
 HideJot() {
     global jotGui, isShown
+    SetTimer(RetryJotFocus, 0)
     isShown := false
     jotGui.Hide()
 }
@@ -256,6 +310,17 @@ OnGuiActivate(wParam, lParam, msg, hwnd) {
     global jotGui, isShown, isSubmitting
     if (hwnd = jotGui.Hwnd && (wParam & 0xFFFF) = 0 && isShown && !isSubmitting) {
         HideJot()
+    }
+}
+
+OnSysCommand(wParam, lParam, msg, hwnd) {
+    global jotGui, viewerGui
+    cmd := wParam & 0xFFF0
+    if (cmd = 0xF100) { ; SC_KEYMENU: 拦截 Alt+Space 残留触发的隐藏菜单循环
+        isJot := (IsSet(jotGui) && IsObject(jotGui) && hwnd = jotGui.Hwnd)
+        isViewer := (IsSet(viewerGui) && IsObject(viewerGui) && hwnd = viewerGui.Hwnd)
+        if (isJot || isViewer)
+            return 0
     }
 }
 

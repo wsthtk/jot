@@ -26,3 +26,18 @@
 - 2026-12-26: 将 `viewer.ahk`「日记」页改为按有记录的天分页（1 天 1 页，默认最新一天，`PgDn` 看更早 / `PgUp` 看更新，跳过空天，底栏显示页码与翻页提示）。
 - 2026-12-28: 新增 `ForceActivateWindow()`（常规 `WinActivate` 未拿到前台焦点时，临时 `AttachThreadInput` 强切前台并短等 `120ms`），并在 `ShowJot()` 与 `OpenViewer()` 中复用，修复 `Alt+Space` 唤出后偶发失焦导致 `Tab` 无反应的问题。
 - 2026-12-28: 同步更新 `README.md` 回顾窗口快捷键说明（`Space` 原文预览、`Enter`/双击消除、`PgDn`/`PgUp` 按天翻日记、`Home`/`End` 跳首尾）。
+- 2026-12-28: 新增本地功能待办清单 `docs/roadmap.md` 并加入 `.gitignore`。
+- 2026-12-30: 新增待办自然语言原地编辑：添加 `edit_action.py`（复用 `config.toml` LLM 配置，仅改 `kind`/`due`/`title` 并保留原时间戳、原文与 `inbox.md`）并在 `viewer.ahk`「提醒」页接入 `E` 键编辑弹框、非阻塞提交与 `Ctrl+Z` 撤销。
+- 2026-12-30: 加固 `jot.ahk` 唤出焦点逻辑（`ShowJot()` 改 `NoActivate` 后调用 `ForceActivateWindow()`、`AttachThreadInput` 内显式 `SetWindowPos` + `SetFocus`、增加 `vkE8` 兜底与 50/80ms 延迟复核，并在失败时写入隐私安全 `data/focus.log` 定位前台进程）。
+- 2026-12-30: 修复 `Alt+Space` 偶发卡顿/失焦（时序日志抓到 `A_WinDelay` 默认 100ms 空等与 `altP=1` 触发 `SC_KEYMENU` 冻结 0.7~1.65s）：添加 `SetWinDelay(-1)` 并在 `jotGui`/`viewerGui` 上拦截 `WM_SYSCOMMAND (SC_KEYMENU)`，验证通过后移除临时时序日志。
+- 2026-12-30: 极简重绘 `viewer.ahk` 回顾窗：修复 `SetFont` 漏写 `Norm` 导致的全局误加粗；「提醒」页改用 `LBS_OWNERDRAWFIXED` 自绘列表（柔和深灰圆角选中底 + 3px 细蓝竖线、无 `──` / `[ ]`、时间标签右对齐按紧急度着色、正常字重）；`E` 键编辑框改为贴底停靠抽屉并去掉冗余说明；精简底栏文案。
+- 2026-12-30: 优化 `viewer.ahk` 的 `E` 键编辑条为独立悬浮在回顾窗下方 10px 的无框内联命令条（`#181A1F` 同底色 + 蓝色 `›` 提示符 + 精简占位文案），消除盒中盒与边框重叠。
+- 2026-12-30: 将 `viewer.ahk` 的 `E` 键编辑条改为通过 `LB_GETITEMRECT` 紧贴当前选中行正下方的极简单行浮条（靠底自动翻到正上方，去掉重复标题行，视线零移动）。
+- 2026-12-30: 同步更新 `README.md`（补充 `E` 键自然语言修改、`Ctrl+Z` 撤销修改、精简按钮名 `源文件` 及 `data/router.log`/`data/focus.log` 说明）。
+- 2026-12-30: 收紧 `viewer.ahk` 固定尺寸（`w540 h436` → `w470 h380`，预览浮层 `w426`），并去掉「待办」与「已完成」前的整行空白改由文字上边距留白，间距更紧凑均衡。
+- 2026-12-30: 移除 `viewer.ahk`「日记」页原生粗滚动条（`-VScroll`），改为与主捕获窗一致的滚轮滚动 + 超出高度时右侧 3px 细进度条。
+- 2026-12-30: 修复 `viewer.ahk` 中 `viewerScrollThumb` 插入位置导致底栏 `y+10` 锚点上移遮挡日记正文的布局 Bug。
+- 2026-12-30: 日记页保留 `── 日期 ──` 醒目标志并在日期头与条目之间增加空行留白；在 `docs/architecture.md` 补充「简洁优雅，克制留白」设计原则。
+- 2026-12-30: 将 `viewer.ahk`「日记」页从单色 `Edit` 升级为 Windows 原生 `RichEdit`（`RICHEDIT50W`）：日期头蓝灰着色、时间静音灰、正文柔白、`1.42×` 行距与 `720 twips` 悬挂缩进对齐，保持划选复制、零依赖与 3px 细进度条。
+- 2026-12-30: 微调 `viewer.ahk`「日记」页 `RichEdit` 排版：隐藏只读态闪烁竖线光标（`HideCaret`），收紧行距 `1.42× → 1.28×`、拉开条间距 `190 → 240 twips`、微收时间列缩进 `720 → 640 twips`。
+- 2026-12-30: 根据 `PrintWindow` 截图自检继续打磨 `viewer.ahk`「日记」页：日期改为 `10.5pt` 粗体柔白突出显示（`· 今天/昨天` 柔和蓝灰、`──` 淡灰），行距收紧至 `1.08×`（抵消雅黑自带高行盒）、段后距 `150 twips`、缩进 `600 twips`。

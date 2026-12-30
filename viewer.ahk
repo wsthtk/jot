@@ -8,73 +8,112 @@ InitViewerGui() {
     global VIEWER_WIDTH, VIEWER_LINES, ACTIONS_FILE
     global viewerTab, viewerNewestFirst, viewerShown, viewerActionRows, viewerUndoStack, viewerLastSelectedRow
     global viewerDetailGui, viewerDetailShown, viewerDiaryPageIdx, viewerDiaryTotalDays
+    global EDIT_ACTION_SCRIPT, viewerEditGui, viewerEditInput, viewerEditStatus
+    global viewerEditShown, viewerEditPending, viewerEditJob, viewerEditTargetSuffix, viewerEditTargetTitle
+    global viewerEditSpinnerActive, viewerEditSpinnerFrame, viewerEditLastSpinnerTick
+    global viewerActionVisuals, viewerRowHeightPx, viewerSelBrush, viewerAccentBrush, viewerNullPen
+    global viewerFontMain, viewerFontSmall, viewerFontHeader
+    global viewerScrollThumb, viewerBodyY, viewerBodyH, viewerBodyLineH, viewerBodyThumbX
 
     if IsSet(viewerGui) && IsObject(viewerGui)
         return
 
-    VIEWER_WIDTH := 540
+    VIEWER_WIDTH := 470
     VIEWER_LINES := 16
     ACTIONS_FILE := A_ScriptDir "\data\actions.md"
+    EDIT_ACTION_SCRIPT := A_ScriptDir "\edit_action.py"
     viewerTab := "actions"
     viewerNewestFirst := true
     viewerShown := false
     viewerActionRows := []
+    viewerActionVisuals := []
     viewerUndoStack := []
     viewerLastSelectedRow := 0
     viewerDetailGui := ""
     viewerDetailShown := false
+    viewerEditGui := ""
+    viewerEditInput := ""
+    viewerEditStatus := ""
+    viewerEditShown := false
+    viewerEditPending := false
+    viewerEditJob := ""
+    viewerEditTargetSuffix := ""
+    viewerEditTargetTitle := ""
+    viewerEditSpinnerActive := false
+    viewerEditSpinnerFrame := 0
+    viewerEditLastSpinnerTick := 0
     viewerDiaryPageIdx := 1
     viewerDiaryTotalDays := 0
-    viewerBgBrush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x001F1A18, "Ptr") ; #181A1F (BGR)
+
+    viewerRowHeightPx := Round(27 * A_ScreenDPI / 96)
+    viewerBgBrush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x001F1A18, "Ptr")     ; #181A1F (BGR)
+    viewerSelBrush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x00342A25, "Ptr")    ; #252A34 (BGR)
+    viewerAccentBrush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x00FFA658, "Ptr") ; #58A6FF (BGR)
+    viewerNullPen := DllCall("gdi32\GetStockObject", "Int", 8, "Ptr")                 ; NULL_PEN
+    viewerFontMain := CreateViewerFont(10, 400)
+    viewerFontSmall := CreateViewerFont(8.5, 400)
+    viewerFontHeader := CreateViewerFont(8.5, 600)
+
+    ; 必须在创建自绘 ListBox 之前注册 WM_MEASUREITEM / WM_DRAWITEM
+    OnMessage(0x002C, OnViewerMeasureItem)
+    OnMessage(0x002B, OnViewerDrawItem)
 
     viewerGui := Gui("+AlwaysOnTop +ToolWindow -Caption", "jot-review")
     viewerGui.BackColor := "181A1F"
     viewerGui.MarginX := 22
     viewerGui.MarginY := 16
 
-    ; 顶部栏：标题 + 标签页（提醒在前，日记在后）+ 排序切换
+    ; 顶部栏：标题 + 标签页（提醒在前，日记在后）+ 排序切换（显式 Norm 防止继承粗体）
     viewerGui.SetFont("s10 Bold cECEFF4", "Microsoft YaHei UI")
-    viewerGui.Add("Text", "xm ym w56 cECEFF4", "回顾")
+    viewerGui.Add("Text", "xm ym w48 cECEFF4", "回顾")
 
-    viewerGui.SetFont("s9 cECEFF4", "Microsoft YaHei UI")
-    viewerTabActions := viewerGui.Add("Text", "x+4 yp+2 w84 Center cECEFF4", "提醒")
+    viewerGui.SetFont("s9 Norm cECEFF4", "Microsoft YaHei UI")
+    viewerTabActions := viewerGui.Add("Text", "x+6 yp+2 w76 Center cECEFF4", "提醒")
     viewerTabActions.OnEvent("Click", (*) => SwitchViewerTab("actions"))
 
-    viewerGui.SetFont("s9 c636B78", "Microsoft YaHei UI")
+    viewerGui.SetFont("s9 Norm c3E4451", "Microsoft YaHei UI")
     viewerGui.Add("Text", "x+2 yp w10 Center c3E4451", "·")
-    viewerTabDiary := viewerGui.Add("Text", "x+2 yp w46 Center c636B78", "日记")
+    viewerTabDiary := viewerGui.Add("Text", "x+2 yp w42 Center c636B78", "日记")
     viewerTabDiary.OnEvent("Click", (*) => SwitchViewerTab("diary"))
 
     sortX := VIEWER_WIDTH - 108
     viewerSortBtn := viewerGui.Add("Text", "x" (viewerGui.MarginX + sortX) " yp w108 Right c8B949E", "↓ 最新在前")
     viewerSortBtn.OnEvent("Click", (*) => ToggleViewerSort())
 
-    viewerGui.Add("Text", "xm y+12 w" VIEWER_WIDTH " h1 Background282C34")
+    viewerGui.Add("Text", "xm y+12 w" VIEWER_WIDTH " h1 Background252A32")
 
-    ; 提醒页：原生深色单行 ListBox（支持 ↑/↓ 选行 + Enter/Space/双击 勾选 + Ctrl+Z 撤销）
-    viewerGui.SetFont("s10 cD8DEE9", "Microsoft YaHei UI")
+    ; 提醒页：自绘极简 ListBox（LBS_OWNERDRAWFIXED 0x0010 | LBS_HASSTRINGS 0x0040）
+    viewerGui.SetFont("s10 Norm cE6EDF3", "Microsoft YaHei UI")
     viewerList := viewerGui.Add(
         "ListBox",
-        "xm y+12 w" VIEWER_WIDTH " r" VIEWER_LINES " -E0x200 Background181A1F cD8DEE9"
+        "xm y+10 w" VIEWER_WIDTH " h380 +0x0010 +0x0040 -E0x200 Background181A1F"
     )
+    SendMessage(0x01A0, 0, viewerRowHeightPx, viewerList.Hwnd) ; LB_SETITEMHEIGHT
     try DllCall("uxtheme\SetWindowTheme", "Ptr", viewerList.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
     viewerList.OnEvent("Change", OnViewerListChange)
     viewerList.OnEvent("DoubleClick", OnViewerListDoubleClick)
 
-    ; 日记页：重叠放置的原生只读多行 Edit（支持滚轮、自动换行、选字复制）
+    ; 日记页：Windows 原生 RichEdit（RICHEDIT50W，零依赖，支持彩色/字号/1.4×行距/悬挂缩进/划选复制）
+    DllCall("LoadLibrary", "Str", "Msftedit.dll", "Ptr")
     viewerBody := viewerGui.Add(
-        "Edit",
-        "xm yp w" VIEWER_WIDTH " r" VIEWER_LINES " +Multi +ReadOnly +VScroll -E0x200 Background181A1F cD8DEE9 Hidden"
+        "Custom",
+        "ClassRICHEDIT50W xm yp w" VIEWER_WIDTH " h380 +0x40000844 -E0x200 Hidden"
     )
-    SendMessage(0x00D3, 0x3, (2 << 16) | 2, viewerBody.Hwnd) ; EM_SETMARGINS
-    try DllCall("uxtheme\SetWindowTheme", "Ptr", viewerBody.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
+    SendMessage(0x0443, 0, 0x001F1A18, viewerBody.Hwnd) ; EM_SETBKGNDCOLOR #181A1F (BGR)
+    SendMessage(0x00D3, 0x3, (4 << 16) | 4, viewerBody.Hwnd) ; EM_SETMARGINS
+    viewerBody.GetPos(&bodyX, &viewerBodyY, &bodyW, &viewerBodyH)
+    viewerBodyThumbX := bodyX + bodyW + 8
+    viewerBodyLineH := 26 ; RichEdit 10pt × 1.4 行距估算（用于 3px 细进度条比例）
 
-    ; 底部栏：状态/计数 + 操作提示
-    viewerGui.Add("Text", "xm y+12 w" VIEWER_WIDTH " h1 Background282C34")
-    viewerGui.SetFont("s9 c636B78", "Microsoft YaHei UI")
-    viewerStatus := viewerGui.Add("Text", "xm y+10 w326 c636B78", "")
-    viewerOpenBtn := viewerGui.Add("Text", "x+0 yp w" (VIEWER_WIDTH - 326) " Right c8B949E", "打开源文件  ·  Tab 切页  ·  ←/→")
+    ; 底部栏：简洁计数/快捷键 + 源文件（必须在 viewerScrollThumb 之前添加，避免破坏 y+10 锚点）
+    viewerGui.Add("Text", "xm y+10 w" VIEWER_WIDTH " h1 Background252A32")
+    viewerGui.SetFont("s8.5 Norm c636B78", "Microsoft YaHei UI")
+    viewerStatus := viewerGui.Add("Text", "xm y+10 w360 c636B78", "")
+    viewerOpenBtn := viewerGui.Add("Text", "x+0 yp w" (VIEWER_WIDTH - 360) " Right c8B949E", "源文件  ·  Tab")
     viewerOpenBtn.OnEvent("Click", (*) => OpenViewerSource())
+
+    ; 绝对定位细进度条（放在底栏后，不干扰主布局流）
+    viewerScrollThumb := viewerGui.Add("Text", "x" viewerBodyThumbX " y" viewerBodyY " w3 h24 Hidden Background4B5362")
 
     ApplyWin11Chrome(viewerGui.Hwnd, COLOR_BORDER_DEFAULT)
     viewerGui.OnEvent("Escape", (*) => HandleViewerEscape())
@@ -93,7 +132,11 @@ InitViewerGui() {
     Hotkey("$Enter", (*) => ToggleCheckSelectedAction())
     Hotkey("$NumpadEnter", (*) => ToggleCheckSelectedAction())
     Hotkey("$Space", (*) => ToggleActionDetail())
+    Hotkey("$e", (*) => OpenActionEdit())
     Hotkey("$^z", (*) => UndoCheckAction())
+    HotIf (*) => IsSet(viewerEditShown) && viewerEditShown && IsSet(viewerEditGui) && IsObject(viewerEditGui) && WinActive("ahk_id " viewerEditGui.Hwnd)
+    Hotkey("$Enter", (*) => HandleActionEditEnter())
+    Hotkey("$NumpadEnter", (*) => HandleActionEditEnter())
     HotIf (*) => WinActive("ahk_id " viewerGui.Hwnd) && viewerTab = "diary"
     Hotkey("$PgDn", (*) => StepDiaryPage(1))
     Hotkey("$PgUp", (*) => StepDiaryPage(-1))
@@ -103,6 +146,284 @@ InitViewerGui() {
     OnMessage(0x0138, OnViewerCtlColorStatic)
     OnMessage(0x0134, OnViewerCtlColorListBox)
     OnMessage(0x0006, OnViewerActivate)
+    OnMessage(0x020A, OnViewerBodyWheel)
+    OnMessage(0x0101, OnViewerBodyKeyUp)
+    OnMessage(0x0202, OnViewerBodyMouseUp)
+}
+
+OnViewerBodyMouseUp(wParam, lParam, msg, hwnd) {
+    global viewerBody
+    if IsSet(viewerBody) && IsObject(viewerBody) && (hwnd = viewerBody.Hwnd)
+        DllCall("user32\HideCaret", "Ptr", hwnd)
+}
+
+OnViewerBodyWheel(wParam, lParam, msg, hwnd) {
+    global viewerBody
+    static wheelAcc := 0
+    if !(IsSet(viewerBody) && IsObject(viewerBody)) || (hwnd != viewerBody.Hwnd)
+        return
+    delta := (wParam >> 16) & 0xFFFF
+    if (delta >= 0x8000)
+        delta -= 0x10000
+    wheelAcc += delta
+    if (Abs(wheelAcc) >= 120) {
+        steps := Integer(wheelAcc / 120)
+        wheelAcc -= steps * 120
+        SendMessage(0x00B6, 0, -steps, hwnd) ; EM_LINESCROLL
+        UpdateViewerScrollThumb()
+    }
+    return 0
+}
+
+OnViewerBodyKeyUp(wParam, lParam, msg, hwnd) {
+    global viewerBody
+    if IsSet(viewerBody) && IsObject(viewerBody) && (hwnd = viewerBody.Hwnd) {
+        DllCall("user32\HideCaret", "Ptr", hwnd)
+        UpdateViewerScrollThumb()
+    }
+}
+
+UpdateViewerScrollThumb() {
+    global viewerTab, viewerBody, viewerScrollThumb
+    global viewerBodyY, viewerBodyH, viewerBodyLineH, viewerBodyThumbX
+    if !(IsSet(viewerScrollThumb) && IsObject(viewerScrollThumb)) || !(IsSet(viewerBody) && IsObject(viewerBody))
+        return
+    if (viewerTab != "diary") {
+        if (viewerScrollThumb.Visible)
+            viewerScrollThumb.Visible := false
+        return
+    }
+    hwnd := viewerBody.Hwnd
+    lineCount := SendMessage(0x00BA, 0, 0, hwnd) ; EM_GETLINECOUNT
+    visLines := Max(1, Floor(viewerBodyH / Max(1, viewerBodyLineH)))
+    if (lineCount <= visLines) {
+        if (viewerScrollThumb.Visible)
+            viewerScrollThumb.Visible := false
+        return
+    }
+    firstVis := SendMessage(0x00CE, 0, 0, hwnd) ; EM_GETFIRSTVISIBLELINE
+    trackH := viewerBodyH - 4
+    trackY := viewerBodyY + 2
+    thumbH := Max(20, Round(trackH * visLines / lineCount))
+    maxFirst := Max(1, lineCount - visLines)
+    ratio := Min(1.0, Max(0.0, firstVis / maxFirst))
+    thumbY := trackY + Round((trackH - thumbH) * ratio)
+    viewerScrollThumb.Move(viewerBodyThumbX, thumbY, 3, thumbH)
+    viewerScrollThumb.Visible := true
+}
+
+RichEditAppendRun(hwnd, text, ptSize, colorBgr, isBold := false) {
+    ; CHARFORMATW (92 bytes, #pragma pack(4) in richedit.h)
+    cf := Buffer(92, 0)
+    NumPut("UInt", 92, cf, 0)                         ; cbSize
+    NumPut("UInt", 0xE0000001, cf, 4)                 ; CFM_SIZE|CFM_COLOR|CFM_FACE|CFM_BOLD
+    NumPut("UInt", isBold ? 1 : 0, cf, 8)             ; dwEffects
+    NumPut("Int", Round(ptSize * 20), cf, 12)         ; yHeight (twips)
+    NumPut("UInt", colorBgr, cf, 20)                  ; crTextColor (BGR)
+    StrPut("Microsoft YaHei UI", cf.Ptr + 26, 32, "UTF-16")
+    SendMessage(0x00B1, -1, -1, hwnd)                 ; EM_SETSEL -> end
+    SendMessage(0x0444, 1, cf.Ptr, hwnd)              ; EM_SETCHARFORMAT (SCF_SELECTION)
+    SendMessage(0x00C2, 0, StrPtr(text), hwnd)        ; EM_REPLACESEL
+}
+
+RichEditSetParaFormat(hwnd, startIndent, offset, tabStop, spaceBefore, spaceAfter, lineSpacingMult) {
+    ; PARAFORMAT2 (188 bytes, #pragma pack(4) in richedit.h)
+    pf := Buffer(188, 0)
+    mask := 0x00000001 | 0x00000004 | 0x00000040 | 0x00000080 | 0x00000100 ; STARTINDENT|OFFSET|SPACEBEFORE|SPACEAFTER|LINESPACING
+    if (tabStop > 0)
+        mask |= 0x00000010 ; PFM_TABSTOPS
+    NumPut("UInt", 188, pf, 0)                        ; cbSize
+    NumPut("UInt", mask, pf, 4)                       ; dwMask
+    NumPut("Int", startIndent, pf, 12)                ; dxStartIndent (twips)
+    NumPut("Int", offset, pf, 20)                     ; dxOffset (positive = hanging indent)
+    if (tabStop > 0) {
+        NumPut("Short", 1, pf, 26)                    ; cTabCount
+        NumPut("Int", tabStop, pf, 28)                ; rgxTabs[0]
+    }
+    NumPut("Int", spaceBefore, pf, 156)               ; dySpaceBefore (twips)
+    NumPut("Int", spaceAfter, pf, 160)                ; dySpaceAfter (twips)
+    NumPut("Int", Round(lineSpacingMult * 20), pf, 164) ; dyLineSpacing (rule 5: /20 = multiple)
+    NumPut("UChar", 5, pf, 170)                       ; bLineSpacingRule = 5 (multiple)
+    SendMessage(0x0447, 0, pf.Ptr, hwnd)              ; EM_SETPARAFORMAT
+}
+
+RenderDiaryRichEdit(data) {
+    global viewerBody
+    if !(IsSet(viewerBody) && IsObject(viewerBody))
+        return
+    hwnd := viewerBody.Hwnd
+    SendMessage(0x000B, 0, 0, hwnd) ; WM_SETREDRAW = FALSE（避免闪烁）
+    try {
+        ; 临时取消只读以写入富文本
+        SendMessage(0x00CF, 0, 0, hwnd) ; EM_SETREADONLY = 0
+        SendMessage(0x00B1, 0, -1, hwnd)
+        SendMessage(0x00C2, 0, StrPtr(""), hwnd)
+
+        if (!data.HasOwnProp("header") || data.header = "") {
+            RichEditSetParaFormat(hwnd, 0, 0, 0, 40, 0, 1.35)
+            RichEditAppendRun(hwnd, data.text, 9.5, 0x00786B63, false)
+        } else {
+            ; 日期标题：大一号粗体柔白 + 弱化 ── 锚点 + 适度留白
+            RichEditSetParaFormat(hwnd, 0, 0, 0, 20, 140, 1.05)
+            RichEditAppendRun(hwnd, "──  ", 9, 0x006A5D52, false)
+            RichEditAppendRun(hwnd, data.dateOnly, 10.5, 0x00F4EFEA, true)
+            if (data.dateSuffix != "")
+                RichEditAppendRun(hwnd, "  ·  " data.dateSuffix, 9, 0x00C8A082, false)
+            RichEditAppendRun(hwnd, "  ──", 9, 0x006A5D52, false)
+            RichEditAppendRun(hwnd, "`r`n", 9, 0x006A5D52, false)
+
+            ; 条目：雅黑自带较宽行盒，1.08× 行距实际观感约 1.35×；时间列缩进 600 twips（≈40px @96DPI）
+            indentTwips := 600
+            loop data.entries.Length {
+                e := data.entries[A_Index]
+                isLast := (A_Index = data.entries.Length)
+                RichEditSetParaFormat(hwnd, 0, indentTwips, indentTwips, 0, isLast ? 30 : 150, 1.08)
+                RichEditAppendRun(hwnd, e.hm "`t", 9, 0x0081766E, false)
+                cleanBody := StrReplace(StrReplace(e.body, "`r`n", "`n"), "`n", "`v") ; 软换行保持同一段落悬挂缩进
+                RichEditAppendRun(hwnd, cleanBody, 10, 0x00EDE6DF, false)
+                if (!isLast)
+                    RichEditAppendRun(hwnd, "`r`n", 10, 0x00EDE6DF, false)
+            }
+        }
+        SendMessage(0x00CF, 1, 0, hwnd) ; EM_SETREADONLY = 1
+        SendMessage(0x00B1, 0, 0, hwnd) ; 光标回开头
+        SendMessage(0x00B7, 0, 0, hwnd) ; EM_SCROLLCARET
+        DllCall("user32\HideCaret", "Ptr", hwnd)
+    } finally {
+        SendMessage(0x000B, 1, 0, hwnd) ; WM_SETREDRAW = TRUE
+        DllCall("user32\InvalidateRect", "Ptr", hwnd, "Ptr", 0, "Int", 1)
+    }
+}
+
+CreateViewerFont(ptSize, weight := 400) {
+    h := -Round(ptSize * A_ScreenDPI / 72)
+    return DllCall(
+        "gdi32\CreateFontW",
+        "Int", h, "Int", 0, "Int", 0, "Int", 0, "Int", weight,
+        "UInt", 0, "UInt", 0, "UInt", 0, "UInt", 1, ; DEFAULT_CHARSET
+        "UInt", 0, "UInt", 0, "UInt", 5, "UInt", 0, ; CLEARTYPE_QUALITY
+        "Str", "Microsoft YaHei UI", "Ptr"
+    )
+}
+
+OnViewerMeasureItem(wParam, lParam, msg, hwnd) {
+    global viewerRowHeightPx
+    if !IsSet(viewerRowHeightPx)
+        return
+    if (NumGet(lParam, 0, "UInt") = 2) { ; ODT_LISTBOX
+        NumPut("UInt", viewerRowHeightPx, lParam, 16)
+        return true
+    }
+}
+
+OnViewerDrawItem(wParam, lParam, msg, hwnd) {
+    global viewerList, viewerActionVisuals, viewerBgBrush, viewerSelBrush, viewerAccentBrush, viewerNullPen
+    global viewerFontMain, viewerFontSmall, viewerFontHeader
+    if !(IsSet(viewerList) && IsObject(viewerList))
+        return
+    is64 := (A_PtrSize = 8)
+    hwndItem := NumGet(lParam, is64 ? 24 : 20, "Ptr")
+    if (hwndItem != viewerList.Hwnd)
+        return
+
+    itemId := NumGet(lParam, 8, "UInt")
+    itemState := NumGet(lParam, 16, "UInt")
+    hdc := NumGet(lParam, is64 ? 32 : 24, "Ptr")
+    rcOff := is64 ? 40 : 28
+    left := NumGet(lParam, rcOff, "Int")
+    top := NumGet(lParam, rcOff + 4, "Int")
+    right := NumGet(lParam, rcOff + 8, "Int")
+    bottom := NumGet(lParam, rcOff + 12, "Int")
+
+    rowRect := Buffer(16, 0)
+    NumPut("Int", left, "Int", top, "Int", right, "Int", bottom, rowRect)
+    DllCall("user32\FillRect", "Ptr", hdc, "Ptr", rowRect, "Ptr", viewerBgBrush)
+
+    if (itemId = 0xFFFFFFFF || itemId + 1 > viewerActionVisuals.Length)
+        return true
+
+    vis := viewerActionVisuals[itemId + 1]
+    if (!IsObject(vis) || vis.kind = "blank")
+        return true
+
+    scale := A_ScreenDPI / 96
+    DllCall("gdi32\SetBkMode", "Ptr", hdc, "Int", 1) ; TRANSPARENT
+
+    ; 分组标题（极简小灰字，无 ── 装饰线）
+    if (vis.kind = "header") {
+        oldFont := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerFontHeader, "Ptr")
+        DllCall("gdi32\SetTextColor", "Ptr", hdc, "UInt", 0x00786B63) ; #636B78 (BGR)
+        r := Buffer(16, 0)
+        NumPut("Int", left + Round(8 * scale), "Int", top + Round(6 * scale), "Int", right - Round(8 * scale), "Int", bottom, r)
+        DllCall("user32\DrawTextW", "Ptr", hdc, "Str", vis.text, "Int", -1, "Ptr", r, "UInt", 0x0024) ; DT_SINGLELINE|DT_VCENTER
+        DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", oldFont, "Ptr")
+        return true
+    }
+
+    ; 静音说明行（已完成计数 / 空状态）
+    if (vis.kind = "muted") {
+        oldFont := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerFontSmall, "Ptr")
+        DllCall("gdi32\SetTextColor", "Ptr", hdc, "UInt", 0x0070635C) ; #5C6370 (BGR)
+        r := Buffer(16, 0)
+        NumPut("Int", left + Round(8 * scale), "Int", top + Round(6 * scale), "Int", right - Round(8 * scale), "Int", bottom, r)
+        DllCall("user32\DrawTextW", "Ptr", hdc, "Str", vis.text, "Int", -1, "Ptr", r, "UInt", 0x0024 | 0x8000) ; +DT_END_ELLIPSIS
+        DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", oldFont, "Ptr")
+        return true
+    }
+
+    ; 普通条目：柔和深灰圆角选中底 + 左侧 3px 细蓝竖线
+    isSel := (itemState & 0x0001) != 0
+    item := vis.item
+    if (isSel) {
+        oldBrush := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerSelBrush, "Ptr")
+        oldPen := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerNullPen, "Ptr")
+        rad := Round(6 * scale)
+        DllCall("gdi32\RoundRect", "Ptr", hdc, "Int", left, "Int", top + Round(1 * scale), "Int", right, "Int", bottom - Round(1 * scale), "Int", rad, "Int", rad)
+        DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", oldPen, "Ptr")
+        DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", oldBrush, "Ptr")
+
+        barRect := Buffer(16, 0)
+        NumPut("Int", left + Round(2 * scale), "Int", top + Round(7 * scale), "Int", left + Round(5 * scale), "Int", bottom - Round(7 * scale), barRect)
+        DllCall("user32\FillRect", "Ptr", hdc, "Ptr", barRect, "Ptr", viewerAccentBrush)
+    }
+
+    ; 左侧极简空心圆
+    oldFont := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerFontSmall, "Ptr")
+    DllCall("gdi32\SetTextColor", "Ptr", hdc, "UInt", isSel ? 0x00FFA658 : 0x0062534B) ; #58A6FF / #4B5362
+    rDot := Buffer(16, 0)
+    NumPut("Int", left + Round(12 * scale), "Int", top, "Int", left + Round(28 * scale), "Int", bottom, rDot)
+    DllCall("user32\DrawTextW", "Ptr", hdc, "Str", "○", "Int", -1, "Ptr", rDot, "UInt", 0x0024)
+
+    ; 右侧时间标签（无括号、按紧急程度温和着色）
+    rightLimit := right - Round(10 * scale)
+    if (item.label != "") {
+        badgeColor := 0x0081766E ; #6E7681 default muted tag
+        if (item.tone = "overdue")
+            badgeColor := 0x007880F0 ; #F08078 soft coral
+        else if (item.tone = "today")
+            badgeColor := 0x007BC0E5 ; #E5C07B warm amber
+        else if (item.tone = "soon")
+            badgeColor := 0x00C8A082 ; #82A0C8 soft slate blue
+        DllCall("gdi32\SetTextColor", "Ptr", hdc, "UInt", badgeColor)
+        rMeasure := Buffer(16, 0)
+        NumPut("Int", 0, "Int", 0, "Int", Round(180 * scale), "Int", bottom - top, rMeasure)
+        DllCall("user32\DrawTextW", "Ptr", hdc, "Str", item.label, "Int", -1, "Ptr", rMeasure, "UInt", 0x0420) ; DT_CALCRECT|DT_SINGLELINE
+        badgeW := NumGet(rMeasure, 8, "Int") - NumGet(rMeasure, 0, "Int")
+        rBadge := Buffer(16, 0)
+        NumPut("Int", rightLimit - badgeW, "Int", top, "Int", rightLimit, "Int", bottom, rBadge)
+        DllCall("user32\DrawTextW", "Ptr", hdc, "Str", item.label, "Int", -1, "Ptr", rBadge, "UInt", 0x0026) ; DT_SINGLELINE|DT_VCENTER|DT_RIGHT
+        rightLimit := rightLimit - badgeW - Round(14 * scale)
+    }
+
+    ; 标题（正常字重，超长省略不压右侧时间标签）
+    DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", viewerFontMain, "Ptr")
+    DllCall("gdi32\SetTextColor", "Ptr", hdc, "UInt", isSel ? 0x00FFFFFF : 0x00EDE6DF) ; #FFFFFF / #DFE6ED
+    rTitle := Buffer(16, 0)
+    NumPut("Int", left + Round(30 * scale), "Int", top, "Int", rightLimit, "Int", bottom, rTitle)
+    DllCall("user32\DrawTextW", "Ptr", hdc, "Str", item.title, "Int", -1, "Ptr", rTitle, "UInt", 0x0024 | 0x8000)
+
+    DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", oldFont, "Ptr")
+    return true
 }
 
 OnViewerCtlColorStatic(wParam, lParam, msg, hwnd) {
@@ -124,8 +445,26 @@ OnViewerCtlColorListBox(wParam, lParam, msg, hwnd) {
 }
 
 OnViewerActivate(wParam, lParam, msg, hwnd) {
-    global viewerGui, viewerShown
-    if IsSet(viewerGui) && IsObject(viewerGui) && (hwnd = viewerGui.Hwnd) && ((wParam & 0xFFFF) = 0) && viewerShown {
+    global viewerGui, viewerShown, viewerEditGui, viewerEditShown, viewerEditPending
+    if !IsSet(viewerGui) || !IsObject(viewerGui)
+        return
+    if (hwnd = viewerGui.Hwnd) && ((wParam & 0xFFFF) = 0) && viewerShown {
+        if (IsSet(viewerEditPending) && viewerEditPending)
+            return
+        if (IsSet(viewerEditShown) && viewerEditShown) {
+            if (IsSet(viewerEditGui) && IsObject(viewerEditGui) && lParam = viewerEditGui.Hwnd)
+                return
+            HideActionEdit()
+        }
+        HideViewer()
+        return
+    }
+    if IsSet(viewerEditGui) && IsObject(viewerEditGui) && (hwnd = viewerEditGui.Hwnd) && ((wParam & 0xFFFF) = 0) && viewerEditShown {
+        if (IsSet(viewerEditPending) && viewerEditPending)
+            return
+        if (lParam = viewerGui.Hwnd)
+            return
+        HideActionEdit()
         HideViewer()
     }
 }
@@ -159,12 +498,19 @@ FocusActiveViewerControl() {
             viewerBody.Focus()
             SendMessage(0x00B1, 0, 0, viewerBody.Hwnd)
             SendMessage(0x00B7, 0, 0, viewerBody.Hwnd)
+            DllCall("user32\HideCaret", "Ptr", viewerBody.Hwnd)
         }
     }
 }
 
 HandleViewerEscape() {
-    global viewerDetailShown
+    global viewerDetailShown, viewerEditShown, viewerEditPending
+    if IsSet(viewerEditPending) && viewerEditPending
+        return
+    if IsSet(viewerEditShown) && viewerEditShown {
+        HideActionEdit()
+        return
+    }
     if IsSet(viewerDetailShown) && viewerDetailShown {
         HideActionDetail()
         return
@@ -197,20 +543,20 @@ ShowActionDetail(item) {
     HideActionDetail()
 
     rawText := StrReplace(item.rawBody, "\n", "`n")
-    cardW := 468
+    cardW := 426
     g := Gui("+AlwaysOnTop +ToolWindow -Caption +E0x08000000 +Owner" viewerGui.Hwnd, "jot-detail")
-    g.BackColor := "21252B"
-    g.MarginX := 18
+    g.BackColor := "1F242C"
+    g.MarginX := 20
     g.MarginY := 14
 
-    g.SetFont("s9 c8B949E", "Microsoft YaHei UI")
+    g.SetFont("s8.5 Norm c8B949E", "Microsoft YaHei UI")
     metaLabel := "原文  ·  " item.ts
     metaCtrl := g.Add("Text", "xm ym w" (cardW - 110) " c8B949E", metaLabel)
-    closeHint := g.Add("Text", "x+0 yp w110 Right c636B78", "Space / Esc 关闭")
-    div := g.Add("Text", "xm y+8 w" cardW " h1 Background343A46")
+    closeHint := g.Add("Text", "x+0 yp w110 Right c5C6370", "Space / Esc")
+    div := g.Add("Text", "xm y+8 w" cardW " h1 Background2F3642")
 
-    g.SetFont("s10 cECEFF4", "Microsoft YaHei UI")
-    bodyCtrl := g.Add("Text", "xm y+10 w" cardW " cECEFF4", rawText)
+    g.SetFont("s10 Norm cE6EDF3", "Microsoft YaHei UI")
+    bodyCtrl := g.Add("Text", "xm y+10 w" cardW " cE6EDF3", rawText)
 
     metaCtrl.OnEvent("Click", (*) => HideActionDetail())
     closeHint.OnEvent("Click", (*) => HideActionDetail())
@@ -261,13 +607,271 @@ UpdateActionDetailIfShown() {
 }
 
 HideViewer() {
-    global viewerGui, viewerShown
+    global viewerGui, viewerShown, viewerEditPending
     if !(IsSet(viewerGui) && IsObject(viewerGui))
         return
+    if (IsSet(viewerEditPending) && viewerEditPending)
+        return
+    HideActionEdit()
     HideActionDetail()
     SetTimer(ResetViewerStatus, 0)
     viewerShown := false
     viewerGui.Hide()
+}
+
+; ===================== 自然语言原地编辑（E 键）=====================
+
+HideActionEdit() {
+    global viewerEditGui, viewerEditInput, viewerEditStatus, viewerEditShown
+    global viewerEditPending, viewerEditJob, viewerEditSpinnerActive
+    if (IsSet(viewerEditPending) && viewerEditPending)
+        return
+    SetTimer(PollActionEdit, 0)
+    viewerEditShown := false
+    viewerEditJob := ""
+    viewerEditSpinnerActive := false
+    viewerEditInput := ""
+    viewerEditStatus := ""
+    if IsSet(viewerEditGui) && IsObject(viewerEditGui) {
+        viewerEditGui.Destroy()
+        viewerEditGui := ""
+    }
+}
+
+OpenActionEdit() {
+    global viewerGui, viewerList, viewerActionRows, VIEWER_WIDTH
+    global viewerEditGui, viewerEditInput, viewerEditStatus, viewerEditShown
+    global viewerEditPending, viewerEditTargetSuffix, viewerEditTargetTitle
+    global COLOR_BORDER_DEFAULT
+
+    if (IsSet(viewerEditPending) && viewerEditPending)
+        return
+    if !(IsSet(viewerGui) && IsObject(viewerGui)) || !(IsSet(viewerList) && IsObject(viewerList))
+        return
+    idx := viewerList.Value
+    if (!idx || idx > viewerActionRows.Length || !IsObject(viewerActionRows[idx]))
+        return
+
+    item := viewerActionRows[idx]
+    HideActionDetail()
+    HideActionEdit()
+
+    viewerEditTargetSuffix := item.suffix
+    viewerEditTargetTitle := item.title
+
+    ; 贴近选中行的极简单行内联命令条（不重复标题、零视线跳跃、无盒中盒）
+    scale := A_ScreenDPI / 96
+    cardW := VIEWER_WIDTH - 28
+    g := Gui("+AlwaysOnTop +ToolWindow -Caption +Owner" viewerGui.Hwnd, "jot-edit")
+    g.BackColor := "222730"
+    g.MarginX := 14
+    g.MarginY := 9
+
+    g.SetFont("s12 Norm c58A6FF", "Microsoft YaHei UI")
+    g.Add("Text", "xm ym-2 w14 c58A6FF", "›")
+    g.SetFont("s10 Norm cECEFF4", "Microsoft YaHei UI")
+    editCtrl := g.Add("Edit", "x+4 yp+2 w" (cardW - 114) " r1 -E0x200 Background222730 cECEFF4")
+    SendMessage(0x00D3, 0x3, (2 << 16) | 2, editCtrl.Hwnd) ; EM_SETMARGINS
+    SendMessage(0x1501, 1, StrPtr("输入修改指令，如「改到明天下午」"), editCtrl.Hwnd) ; EM_SETCUEBANNER
+    try DllCall("uxtheme\SetWindowTheme", "Ptr", editCtrl.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
+
+    g.SetFont("s8.5 Norm c6E7681", "Microsoft YaHei UI")
+    statusCtrl := g.Add("Text", "x+8 yp+2 w88 Right c6E7681", "Enter · Esc")
+
+    g.OnEvent("Escape", (*) => CloseActionEditToViewer())
+    g.OnEvent("Close", (*) => CloseActionEditToViewer())
+
+    ApplyWin11Chrome(g.Hwnd, 0x00A56E3B) ; #3B6EA5 calm focus border (BGR)
+    viewerEditGui := g
+    viewerEditInput := editCtrl
+    viewerEditStatus := statusCtrl
+
+    ; 通过 LB_GETITEMRECT 精确锚定在当前选中行正下方（靠底时自动翻转到正上方）
+    viewerEditGui.Show("Hide AutoSize")
+    GetWindowRectPx(viewerGui.Hwnd, &vx, &vy, &vw, &vh)
+    GetWindowSizePx(viewerEditGui.Hwnd, &dw, &dh)
+    itemRect := Buffer(16, 0)
+    gotRect := SendMessage(0x0198, idx - 1, itemRect.Ptr, viewerList.Hwnd) != -1 ; LB_GETITEMRECT
+    if (gotRect) {
+        ptTL := Buffer(8, 0), ptBR := Buffer(8, 0)
+        NumPut("Int", NumGet(itemRect, 0, "Int"), "Int", NumGet(itemRect, 4, "Int"), ptTL)
+        NumPut("Int", NumGet(itemRect, 8, "Int"), "Int", NumGet(itemRect, 12, "Int"), ptBR)
+        DllCall("user32\ClientToScreen", "Ptr", viewerList.Hwnd, "Ptr", ptTL)
+        DllCall("user32\ClientToScreen", "Ptr", viewerList.Hwnd, "Ptr", ptBR)
+        rowLeft := NumGet(ptTL, 0, "Int")
+        rowTop := NumGet(ptTL, 4, "Int")
+        rowRight := NumGet(ptBR, 0, "Int")
+        rowBottom := NumGet(ptBR, 4, "Int")
+        dx := rowLeft + ((rowRight - rowLeft) - dw) // 2
+        gap := Round(3 * scale)
+        dy := rowBottom + gap
+        if (dy + dh > vy + vh - Round(28 * scale))
+            dy := rowTop - dh - gap
+    } else {
+        dx := vx + (vw - dw) // 2
+        dy := vy + (vh - dh) // 2
+    }
+    viewerEditShown := true
+    viewerEditGui.Show("x" dx " y" dy)
+    ForceActivateWindow(viewerEditGui.Hwnd)
+    editCtrl.Focus()
+}
+
+CloseActionEditToViewer() {
+    global viewerGui, viewerEditPending
+    if (IsSet(viewerEditPending) && viewerEditPending)
+        return
+    HideActionEdit()
+    if IsSet(viewerGui) && IsObject(viewerGui) {
+        ForceActivateWindow(viewerGui.Hwnd)
+        FocusActiveViewerControl()
+    }
+}
+
+HandleActionEditEnter() {
+    global viewerEditInput, viewerEditPending
+    if (IsSet(viewerEditPending) && viewerEditPending)
+        return
+    if !(IsSet(viewerEditInput) && IsObject(viewerEditInput))
+        return
+    if (IsImeComposing(viewerEditInput.Hwnd)) {
+        Send("{Enter}")
+        return
+    }
+    SubmitActionEdit()
+}
+
+SubmitActionEdit() {
+    global viewerEditInput, viewerEditStatus, viewerEditPending, viewerEditJob
+    global viewerEditTargetSuffix, viewerEditSpinnerActive, viewerEditSpinnerFrame, viewerEditLastSpinnerTick
+    global PYTHON_EXE, EDIT_ACTION_SCRIPT
+
+    if (viewerEditPending || !IsObject(viewerEditInput))
+        return
+    instr := Trim(viewerEditInput.Value, " `t`r`n")
+    if (instr = "") {
+        CloseActionEditToViewer()
+        return
+    }
+
+    viewerEditPending := true
+    viewerEditSpinnerActive := false
+    viewerEditSpinnerFrame := 0
+    viewerEditLastSpinnerTick := 0
+    viewerEditInput.Enabled := false
+
+    stdinPayload := viewerEditTargetSuffix "`n" instr
+    cmdLine := QuoteArg(PYTHON_EXE) " " QuoteArg(EDIT_ACTION_SCRIPT) " --stdin"
+    job := StartProcessUtf8(cmdLine, stdinPayload, A_ScriptDir)
+    if (!job.started) {
+        RestoreActionEditIdle(job.error, true)
+        return
+    }
+    viewerEditJob := job
+    SetTimer(PollActionEdit, 50)
+}
+
+PollActionEdit() {
+    global viewerEditJob, viewerEditGui, viewerEditStatus, viewerEditPending
+    global viewerEditSpinnerActive, viewerEditSpinnerFrame, viewerEditLastSpinnerTick
+    global viewerEditTargetSuffix, viewerEditTargetTitle, viewerUndoStack, viewerGui
+    global RUN_TIMEOUT_MS, COLOR_BORDER_BUSY
+    static WAIT_OBJECT_0 := 0
+    static frames := ["修改中 ● ○ ○", "修改中 ○ ● ○", "修改中 ○ ○ ●"]
+
+    if !IsObject(viewerEditJob) {
+        SetTimer(PollActionEdit, 0)
+        RestoreActionEditIdle("任务中断", true)
+        return
+    }
+
+    elapsed := A_TickCount - viewerEditJob.startTick
+    waitRes := DllCall("WaitForSingleObject", "Ptr", viewerEditJob.hProcess, "UInt", 0, "UInt")
+
+    if (waitRes = WAIT_OBJECT_0) {
+        SetTimer(PollActionEdit, 0)
+        job := viewerEditJob
+        viewerEditJob := ""
+        res := FinishProcessUtf8(job, false)
+
+        if (res.ok && res.exitCode = 0) {
+            outLines := StrSplit(Trim(res.stdout, "`r`n"), "`n", "`r")
+            if (outLines.Length >= 3 && Trim(outLines[1]) != "") {
+                newSuffix := Trim(outLines[1])
+                receipt := Trim(outLines[3])
+                oldSuffix := viewerEditTargetSuffix
+                oldTitle := viewerEditTargetTitle
+                viewerEditPending := false
+                viewerEditSpinnerActive := false
+                if (newSuffix != oldSuffix) {
+                    viewerUndoStack.Push({
+                        type: "edit",
+                        oldSuffix: oldSuffix,
+                        newSuffix: newSuffix,
+                        title: oldTitle
+                    })
+                }
+                HideActionEdit()
+                if IsSet(viewerGui) && IsObject(viewerGui) {
+                    ForceActivateWindow(viewerGui.Hwnd)
+                }
+                RefreshViewer(0, newSuffix)
+                FocusActiveViewerControl()
+                ShowTransientStatus(newSuffix != oldSuffix ? (receipt "（Ctrl+Z 撤销）") : receipt)
+                return
+            }
+            RestoreActionEditIdle("模型返回格式异常", true)
+            return
+        }
+
+        reason := Trim(res.stderr, " `t`r`n")
+        if (reason = "")
+            reason := (res.error != "") ? res.error : ("退出码 " res.exitCode)
+        RestoreActionEditIdle("✗ " reason, true)
+        return
+    }
+
+    if (elapsed >= RUN_TIMEOUT_MS) {
+        SetTimer(PollActionEdit, 0)
+        job := viewerEditJob
+        viewerEditJob := ""
+        res := FinishProcessUtf8(job, true)
+        RestoreActionEditIdle("✗ " res.error, true)
+        return
+    }
+
+    if (elapsed >= 120 && IsSet(viewerEditGui) && IsObject(viewerEditGui) && IsSet(viewerEditStatus) && IsObject(viewerEditStatus)) {
+        if (!viewerEditSpinnerActive) {
+            viewerEditSpinnerActive := true
+            viewerEditLastSpinnerTick := A_TickCount
+            viewerEditSpinnerFrame := 1
+            viewerEditStatus.SetFont("s8.5 Norm c58A6FF", "Microsoft YaHei UI")
+            viewerEditStatus.Value := frames[1]
+            ApplyWin11Chrome(viewerEditGui.Hwnd, COLOR_BORDER_BUSY)
+        } else if (A_TickCount - viewerEditLastSpinnerTick >= 180) {
+            viewerEditLastSpinnerTick := A_TickCount
+            viewerEditSpinnerFrame := Mod(viewerEditSpinnerFrame, frames.Length) + 1
+            viewerEditStatus.Value := frames[viewerEditSpinnerFrame]
+        }
+    }
+}
+
+RestoreActionEditIdle(msg := "", isError := false) {
+    global viewerEditGui, viewerEditInput, viewerEditStatus, viewerEditPending, viewerEditSpinnerActive
+    viewerEditPending := false
+    viewerEditSpinnerActive := false
+    if IsSet(viewerEditGui) && IsObject(viewerEditGui)
+        ApplyWin11Chrome(viewerEditGui.Hwnd, isError ? 0x003336DA : 0x00A56E3B)
+    if IsSet(viewerEditStatus) && IsObject(viewerEditStatus) {
+        viewerEditStatus.SetFont("s8.5 Norm " (isError ? "cFF7B72" : "c6E7681"), "Microsoft YaHei UI")
+        viewerEditStatus.Value := (msg != "") ? msg : "Enter · Esc"
+    }
+    if IsSet(viewerEditInput) && IsObject(viewerEditInput) {
+        viewerEditInput.Enabled := true
+        viewerEditInput.Focus()
+        len := StrLen(viewerEditInput.Value)
+        SendMessage(0x00B1, 0, len, viewerEditInput.Hwnd) ; EM_SETSEL
+    }
 }
 
 ReturnToCapture() {
@@ -320,7 +924,7 @@ ShowTransientStatus(msg) {
     global viewerStatus
     if !(IsSet(viewerStatus) && IsObject(viewerStatus))
         return
-    viewerStatus.SetFont("s9 c7EE787", "Microsoft YaHei UI")
+    viewerStatus.SetFont("s8.5 Norm c7EE787", "Microsoft YaHei UI")
     viewerStatus.Value := msg
     SetTimer(ResetViewerStatus, -2400)
 }
@@ -352,6 +956,7 @@ StepDiaryPage(delta) {
     if IsSet(viewerBody) && IsObject(viewerBody) {
         SendMessage(0x00B1, 0, 0, viewerBody.Hwnd)
         SendMessage(0x00B7, 0, 0, viewerBody.Hwnd)
+        UpdateViewerScrollThumb()
     }
 }
 
@@ -359,19 +964,19 @@ ResetViewerStatus() {
     global viewerTab, viewerStatus, viewerActionRows, viewerDiaryPageIdx, INBOX_FILE, ACTIONS_FILE
     if !(IsSet(viewerStatus) && IsObject(viewerStatus))
         return
-    viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
+    viewerStatus.SetFont("s8.5 Norm c636B78", "Microsoft YaHei UI")
     if (viewerTab = "actions") {
         cnt := CountOpenActions(ACTIONS_FILE)
-        viewerStatus.Value := cnt > 0 ? ("待处理 " cnt " 条  ·  Space 原文 / Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
+        viewerStatus.Value := cnt > 0 ? (cnt " 条  ·  E 改  ·  Space 原文  ·  Enter 完成  ·  Ctrl+Z") : "暂无提醒或待办"
     } else {
         data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, true, viewerDiaryPageIdx)
         viewerStatus.Value := FormatDiaryStatus(data)
     }
 }
 
-RefreshViewer(preferredRow := 0) {
+RefreshViewer(preferredRow := 0, preferredSuffix := "") {
     global viewerTab, viewerNewestFirst, viewerTabDiary, viewerTabActions
-    global viewerSortBtn, viewerBody, viewerList, viewerStatus, viewerActionRows, viewerLastSelectedRow
+    global viewerSortBtn, viewerBody, viewerList, viewerStatus, viewerActionRows, viewerActionVisuals, viewerLastSelectedRow
     global viewerDiaryPageIdx, viewerDiaryTotalDays
     global INBOX_FILE, ACTIONS_FILE
 
@@ -379,8 +984,8 @@ RefreshViewer(preferredRow := 0) {
     viewerTabActions.Value := openActionCount > 0 ? ("提醒 (" openActionCount ")") : "提醒"
 
     if (viewerTab = "diary") {
-        viewerTabDiary.SetFont("s9 cECEFF4", "Microsoft YaHei UI")
-        viewerTabActions.SetFont("s9 c636B78", "Microsoft YaHei UI")
+        viewerTabDiary.SetFont("s9 Norm cECEFF4", "Microsoft YaHei UI")
+        viewerTabActions.SetFont("s9 Norm c636B78", "Microsoft YaHei UI")
         viewerSortBtn.Visible := true
         viewerSortBtn.Value := viewerNewestFirst ? "↓ 最新在前" : "↑ 天内正序"
         viewerList.Visible := false
@@ -388,29 +993,40 @@ RefreshViewer(preferredRow := 0) {
         data := BuildDiaryView(INBOX_FILE, ACTIONS_FILE, viewerNewestFirst, viewerDiaryPageIdx)
         viewerDiaryPageIdx := data.pageIdx
         viewerDiaryTotalDays := data.days
-        viewerBody.Value := data.text
-        viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
+        RenderDiaryRichEdit(data)
+        viewerStatus.SetFont("s8.5 Norm c636B78", "Microsoft YaHei UI")
         viewerStatus.Value := FormatDiaryStatus(data)
+        UpdateViewerScrollThumb()
     } else {
-        viewerTabDiary.SetFont("s9 c636B78", "Microsoft YaHei UI")
-        viewerTabActions.SetFont("s9 cECEFF4", "Microsoft YaHei UI")
+        viewerTabDiary.SetFont("s9 Norm c636B78", "Microsoft YaHei UI")
+        viewerTabActions.SetFont("s9 Norm cECEFF4", "Microsoft YaHei UI")
         viewerSortBtn.Visible := false
         viewerBody.Visible := false
+        UpdateViewerScrollThumb()
         viewerList.Visible := true
         data := BuildActionRows(ACTIONS_FILE)
         viewerActionRows := data.meta
+        viewerActionVisuals := data.visuals
         viewerList.Delete()
         viewerLastSelectedRow := 0
         if (data.display.Length > 0) {
             viewerList.Add(data.display)
+            if (preferredSuffix != "") {
+                for i, meta in viewerActionRows {
+                    if IsObject(meta) && (meta.suffix = preferredSuffix) {
+                        preferredRow := i
+                        break
+                    }
+                }
+            }
             targetIdx := PickSelectableRow(viewerActionRows, preferredRow)
             if (targetIdx > 0) {
                 viewerList.Choose(targetIdx)
                 viewerLastSelectedRow := targetIdx
             }
         }
-        viewerStatus.SetFont("s9 c636B78", "Microsoft YaHei UI")
-        viewerStatus.Value := data.count > 0 ? ("待处理 " data.count " 条  ·  Space 原文 / Enter 消除 / Ctrl+Z 撤销") : "暂无提醒或待办"
+        viewerStatus.SetFont("s8.5 Norm c636B78", "Microsoft YaHei UI")
+        viewerStatus.Value := data.count > 0 ? (data.count " 条  ·  E 改  ·  Space 原文  ·  Enter 完成  ·  Ctrl+Z") : "暂无提醒或待办"
     }
 }
 
@@ -536,7 +1152,7 @@ ToggleCheckSelectedAction() {
     item := viewerActionRows[idx]
     HideActionDetail()
     if SetActionCheckState(ACTIONS_FILE, item.suffix, true) {
-        viewerUndoStack.Push({ suffix: item.suffix, title: item.title })
+        viewerUndoStack.Push({ type: "check", suffix: item.suffix, title: item.title })
         RefreshViewer(idx)
         ShowTransientStatus("已消除：" item.title "（Ctrl+Z 撤销）")
     }
@@ -545,16 +1161,57 @@ ToggleCheckSelectedAction() {
 UndoCheckAction() {
     global viewerUndoStack, ACTIONS_FILE
     if !(IsSet(viewerUndoStack) && IsObject(viewerUndoStack)) || viewerUndoStack.Length = 0 {
-        ShowTransientStatus("没有可撤销的消除")
+        ShowTransientStatus("没有可撤销的操作")
         return
     }
     last := viewerUndoStack.Pop()
+    if (last.HasOwnProp("type") && last.type = "edit") {
+        if ReplaceActionSuffix(ACTIONS_FILE, last.newSuffix, last.oldSuffix) {
+            RefreshViewer(0, last.oldSuffix)
+            ShowTransientStatus("已撤销修改：" last.title)
+        } else {
+            ShowTransientStatus("未找到可撤销修改")
+        }
+        return
+    }
     if SetActionCheckState(ACTIONS_FILE, last.suffix, false) {
-        RefreshViewer()
+        RefreshViewer(0, last.suffix)
         ShowTransientStatus("已撤销：" last.title)
     } else {
         ShowTransientStatus("未找到可撤销记录")
     }
+}
+
+ReplaceActionSuffix(filePath, oldSuffix, newSuffix) {
+    if !FileExist(filePath)
+        return false
+    raw := FileRead(filePath, "UTF-8")
+    lines := StrSplit(raw, "`n", "`r")
+    changed := false
+    out := ""
+
+    for line in lines {
+        if (Trim(line) = "")
+            continue
+        if (!changed && SubStr(line, 1, 6) = "- [ ] ") {
+            suffix := SubStr(line, 7)
+            if (suffix = oldSuffix) {
+                line := "- [ ] " newSuffix
+                changed := true
+            }
+        }
+        out .= line "`n"
+    }
+
+    if (!changed)
+        return false
+
+    f := FileOpen(filePath, "w", "UTF-8-RAW")
+    if !IsObject(f)
+        return false
+    f.Write(out)
+    f.Close()
+    return true
 }
 
 SetActionCheckState(filePath, targetSuffix, checked := true) {
@@ -684,22 +1341,32 @@ BuildDiaryView(filePath, actionsPath := "", newestFirst := true, pageIdx := 1) {
     yestStr := SubStr(yestTs, 1, 4) "-" SubStr(yestTs, 5, 2) "-" SubStr(yestTs, 7, 2)
 
     label := dateKey
-    if (dateKey = todayStr)
+    dateSuffix := ""
+    if (dateKey = todayStr) {
+        dateSuffix := "今天"
         label .= "  ·  今天"
-    else if (dateKey = yestStr)
+    } else if (dateKey = yestStr) {
+        dateSuffix := "昨天"
         label .= "  ·  昨天"
-    out := "── " label " ──`r`n"
+    }
+    result.header := label
+    result.dateOnly := dateKey
+    result.dateSuffix := dateSuffix
+    result.entries := []
+    out := "── " label " ──`r`n`r`n"
 
     items := dayMap[dateKey]
     result.count := items.Length
     if (newestFirst) {
         loop items.Length {
             item := items[items.Length - A_Index + 1]
-            out .= item.hm "    " item.body "`r`n"
+            result.entries.Push({ hm: item.hm, body: item.body })
+            out .= item.hm "    " item.body "`r`n`r`n"
         }
     } else {
         for item in items {
-            out .= item.hm "    " item.body "`r`n"
+            result.entries.Push({ hm: item.hm, body: item.body })
+            out .= item.hm "    " item.body "`r`n`r`n"
         }
     }
 
@@ -719,7 +1386,7 @@ CountOpenActions(filePath) {
 }
 
 FormatDueInfo(due, todayCompact) {
-    info := { sortKey: "99999999_9", label: "提醒" }
+    info := { sortKey: "99999999_9", label: "提醒", tone: "soon" }
     d := Trim(due)
     if (d = "" || d = "-")
         return info
@@ -733,6 +1400,7 @@ FormatDueInfo(due, todayCompact) {
     } else {
         info.sortKey := "99999998_0_" d
         info.label := d
+        info.tone := "tag"
         return info
     }
 
@@ -753,16 +1421,22 @@ FormatDueInfo(due, todayCompact) {
     }
 
     diff := DateDiff(datePart "000000", todayCompact "000000", "Days")
-    if (diff < 0)
+    if (diff < 0) {
         info.label := "已过 " mmdd pShort
-    else if (diff = 0)
+        info.tone := "overdue"
+    } else if (diff = 0) {
         info.label := "今天" pShort
-    else if (diff = 1)
+        info.tone := "today"
+    } else if (diff = 1) {
         info.label := "明天" pShort
-    else if (diff = 2)
+        info.tone := "soon"
+    } else if (diff = 2) {
         info.label := "后天" pShort
-    else
+        info.tone := "soon"
+    } else {
         info.label := diff "天后 " mmdd pShort
+        info.tone := "soon"
+    }
 
     info.sortKey := datePart "_" pRank
     return info
@@ -774,10 +1448,12 @@ ShortenFallbackTitle(rawText) {
 }
 
 BuildActionRows(filePath, refDate := "") {
-    result := { display: [], meta: [], count: 0, doneCount: 0 }
+    result := { display: [], meta: [], visuals: [], count: 0, doneCount: 0 }
     if !FileExist(filePath) {
-        result.display.Push("暂无提醒或待办。记下带日期或要去办的事会自动出现在这里。")
+        msg := "暂无提醒或待办。记下带日期或要去办的事会自动出现在这里。"
+        result.display.Push(msg)
         result.meta.Push("")
+        result.visuals.Push({ kind: "muted", text: msg, item: "" })
         return result
     }
 
@@ -812,6 +1488,7 @@ BuildActionRows(filePath, refDate := "") {
             reminds.Push({
                 sortKey: di.sortKey "_" ts,
                 label: di.label,
+                tone: di.tone,
                 title: title,
                 rawBody: rawBody,
                 ts: ts,
@@ -822,6 +1499,7 @@ BuildActionRows(filePath, refDate := "") {
             pendings.Push({
                 sortKey: ts,
                 label: (cleanDue != "" && cleanDue != "-") ? cleanDue : "",
+                tone: "tag",
                 title: title,
                 rawBody: rawBody,
                 ts: ts,
@@ -832,11 +1510,12 @@ BuildActionRows(filePath, refDate := "") {
     }
 
     if (result.count = 0) {
-        msg := "目前没有未处理的提醒或待办。"
+        msg := "目前没有未处理的提醒或待办"
         if (result.doneCount > 0)
-            msg .= "（已完成 " result.doneCount " 条，可 Ctrl+Z 撤销或打开源文件）"
+            msg .= "  ·  已完成 " result.doneCount " 条"
         result.display.Push(msg)
         result.meta.Push("")
+        result.visuals.Push({ kind: "muted", text: msg, item: "" })
         return result
     }
 
@@ -845,33 +1524,32 @@ BuildActionRows(filePath, refDate := "") {
     pendings := SortObjectsByKey(pendings, false)
 
     if (reminds.Length > 0) {
-        result.display.Push("── 提醒（按时间排序）──")
+        result.display.Push("提醒")
         result.meta.Push("")
+        result.visuals.Push({ kind: "header", text: "提醒", item: "" })
         for item in reminds {
-            result.display.Push("○  [" item.label "]   " item.title)
+            result.display.Push(item.title)
             result.meta.Push(item)
+            result.visuals.Push({ kind: "item", text: item.title, item: item })
         }
     }
 
     if (pendings.Length > 0) {
-        if (result.display.Length > 0) {
-            result.display.Push("")
-            result.meta.Push("")
-        }
-        result.display.Push("── 待办（最新在前）──")
+        result.display.Push("待办")
         result.meta.Push("")
+        result.visuals.Push({ kind: "header", text: "待办", item: "" })
         for item in pendings {
-            lineText := (item.label != "") ? ("○  [" item.label "]   " item.title) : ("○  " item.title)
-            result.display.Push(lineText)
+            result.display.Push(item.title)
             result.meta.Push(item)
+            result.visuals.Push({ kind: "item", text: item.title, item: item })
         }
     }
 
     if (result.doneCount > 0) {
-        result.display.Push("")
+        doneMsg := "已完成 " result.doneCount " 条"
+        result.display.Push(doneMsg)
         result.meta.Push("")
-        result.display.Push("（另有已完成 " result.doneCount " 条，打开源文件查看）")
-        result.meta.Push("")
+        result.visuals.Push({ kind: "muted", text: doneMsg, item: "" })
     }
 
     return result
